@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="tr-title tr-desc">
+  <title id="tr-title">TokenRouter Studio</title>
+  <desc id="tr-desc">Три белые строки-токена и синяя точка-маршрутизатор на тёмной стеклянной плитке</desc>
+  <defs>
+    <linearGradient id="tr-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2448"/>
+      <stop offset="0.55" stop-color="#0f1428"/>
+      <stop offset="1" stop-color="#080a12"/>
+    </linearGradient>
+    <linearGradient id="tr-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tr-accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a8baff"/>
+      <stop offset="0.5" stop-color="#7d97ff"/>
+      <stop offset="1" stop-color="#5573f0"/>
+    </linearGradient>
+    <radialGradient id="tr-dot" cx="0.36" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="tr-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#tr-bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#tr-sheen)"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#6d8bff" stroke-opacity="0.4" stroke-width="8"/>
+  <circle cx="358" cy="340" r="72" fill="none" stroke="#86a0ff" stroke-opacity="0.28" stroke-width="6"/>
+  <circle cx="358" cy="340" r="62" fill="#6d8bff" opacity="0.5" filter="url(#tr-glow)"/>
+  <g stroke="#f3f5f9" stroke-width="46" stroke-linecap="round" fill="none">
+    <path d="M108 172 H328"/>
+    <path d="M108 256 H276"/>
+    <path d="M108 340 H252"/>
+  </g>
+  <circle cx="358" cy="340" r="50" fill="url(#tr-accent)"/>
+  <circle cx="358" cy="340" r="50" fill="url(#tr-dot)"/>
+</svg>

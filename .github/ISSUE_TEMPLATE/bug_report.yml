@@ -1,0 +1,48 @@
+name: Сообщение об ошибке
+description: Ошибка или некорректное поведение приложения
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт. **Не прикладывайте API-ключи, `credentials.bin`, папку профиля (`env`, `settings.*.json`) и личные данные.**
+        Об уязвимостях сообщайте приватно через вкладку Security → Report a vulnerability, а не через issue.
+  - type: input
+    id: version
+    attributes:
+      label: Версия приложения
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Версия Windows и режим
+      placeholder: "Windows 11 24H2, LiteLLM-прокси"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: "1. Вставил ключ…"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Ожидаемое и фактическое поведение
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Дополнительный контекст
+      description: Фрагменты `proxy.log` и текст ошибок без персональных данных и ключей.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Проверка
+      options:
+        - label: В сообщении нет ключей, токенов и личных данных
+          required: true

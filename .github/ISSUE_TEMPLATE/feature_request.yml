@@ -1,0 +1,28 @@
+name: Предложение функции
+description: Идея новой возможности или улучшения
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу это решает
+      description: Опишите ситуацию и что сейчас неудобно или невозможно.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Рассмотренные альтернативы
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Проверка
+      options:
+        - label: В сообщении нет ключей, токенов и личных данных
+          required: true

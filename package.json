@@ -1,0 +1,49 @@
+{
+  "name": "tokenrouter-studio",
+  "productName": "TokenRouter Studio",
+  "version": "1.0.0",
+  "description": "Премиальный установщик моделей TokenRouter для Claude Code",
+  "main": "src/main/main.js",
+  "author": "DaHoH666",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/",
+    "icon": "electron scripts/render-icons.js",
+    "dist": "electron-builder --win",
+    "pack": "electron-builder --win --dir"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.tokenrouter.studio",
+    "productName": "TokenRouter Studio",
+    "copyright": "Copyright © 2026 DaHoH666",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "resources/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "TokenRouter-Studio-${version}-win-x64.${ext}",
+      "signExecutable": false
+    }
+  }
+}

@@ -1,0 +1,526 @@
+'use strict';
+
+/**
+ * Automatic installation of the tools a profile needs: Claude Code, uv and
+ * LiteLLM. Commands are fixed constants (official installers) — nothing from
+ * the renderer or the model catalog is ever interpolated into a command line.
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawn } = require('node:child_process');
+
+const CLAUDE_INSTALL_URL = 'https://claude.ai/install.ps1';
+const UV_INSTALL_URL = 'https://astral.sh/uv/install.ps1';
+const LITELLM_PACKAGE = 'litellm[proxy]';
+// litellm[proxy] (>=1.113) imports the A2A protocol helpers on proxy startup,
+// but a2a-sdk is declared only in litellm's "extra-proxy" extra. Without it
+// card_resolver.py fails at import time with "TypeError: NoneType takes no
+// arguments" and the proxy never starts, so install it alongside the proxy.
+const LITELLM_A2A_PACKAGE = 'a2a-sdk>=1.1.0,<2.0';
+const LITELLM_PYTHON = '3.13';
+
+const CLAUDE_INSTALL_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+  `irm '${CLAUDE_INSTALL_URL}' | iex`;
+const UV_INSTALL_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+  `irm '${UV_INSTALL_URL}' | iex`;
+
+// Before `uv tool install --force` replaces the LiteLLM tool environment, a
+// proxy started by an earlier profile may still be running from that venv.
+// On Windows the running Python keeps `...\uv\tools\litellm` locked, so uv
+// fails with "failed to remove directory ...: Access is denied. (os error 5)"
+// and leaves a half-removed environment behind. Stop only processes that live
+// in / reference this exact tool directory; unrelated litellm.exe processes
+// are left alone. The path travels via an environment variable, never through
+// the command line.
+const STOP_LITELLM_PROCESSES_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  '$toolDir = $env:TR_STOP_TOOL_DIR',
+  'if (-not $toolDir) { exit 0 }',
+  "$needle = $toolDir.TrimEnd('\\') + '\\'",
+  '$self = $PID',
+  'for ($attempt = 0; $attempt -lt 5; $attempt++) {',
+  '  $procs = @(Get-CimInstance Win32_Process | Where-Object {',
+  '    $_.ProcessId -ne $self -and (',
+  '      ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase)) -or',
+  '      ($_.CommandLine -and $_.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
+  '    )',
+  '  })',
+  '  if ($procs.Count -eq 0) { break }',
+  '  foreach ($p in $procs) { & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null }',
+  '  Start-Sleep -Milliseconds 400',
+  '}',
+  'exit 0',
+].join('\n');
+
+const TIMEOUTS = {
+  claude: 10 * 60 * 1000,
+  uv: 5 * 60 * 1000,
+  litellm: 15 * 60 * 1000,
+};
+
+function defaultWhich(names) {
+  const finder = process.platform === 'win32' ? 'where.exe' : 'which';
+  for (const name of names) {
+    try {
+      const out = execFileSync(finder, [name], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        timeout: 3000,
+      }).toString();
+      const first = out
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (first) return first;
+    } catch {
+      /* not found */
+    }
+  }
+  return null;
+}
+
+function firstExisting(candidates, exists) {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      if (exists(candidate)) return path.resolve(candidate);
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+// uv installs Windows tools as a small trampoline exe in ~/.local/bin that
+// stores the absolute path to the tool venv's python.exe as a #! shebang.
+const SHIM_PYTHON_RE = /#!([A-Za-z]:[\\/][^\r\n\0"]{0,1024}?python\.exe)/i;
+
+function extractShimPythonPath(raw) {
+  const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw || '');
+  const match = text.match(SHIM_PYTHON_RE);
+  return match ? match[1] : '';
+}
+
+function readPyvenvHomeInfo(cfg) {
+  const match = String(cfg || '').match(/^\s*home\s*=\s*(.+?)\s*$/mi);
+  if (!match) return '';
+  return match[1].replace(/^"|"$/g, '').trim();
+}
+
+function hasLitellmSitePackages(sitePackages, exists) {
+  // `a2a` is the import package installed by a2a-sdk.
+  return (
+    exists(path.join(sitePackages, 'litellm')) &&
+    exists(path.join(sitePackages, 'a2a'))
+  );
+}
+
+function isLitellmVenvHealthy(venvDir, { exists, readFileSync }) {
+  if (!venvDir) return false;
+  try {
+    const cfgPath = path.join(venvDir, 'pyvenv.cfg');
+    if (!exists(cfgPath)) return false;
+    const homeDir = readPyvenvHomeInfo(readFileSync(cfgPath));
+    if (!homeDir) return false;
+    if (!exists(path.join(homeDir, 'python.exe'))) return false;
+    if (!exists(path.join(venvDir, 'Scripts', 'python.exe'))) return false;
+    if (!hasLitellmSitePackages(path.join(venvDir, 'Lib', 'site-packages'), exists)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A litellm.exe from an interrupted uninstall/install can survive without its
+ * uv tool venv (or with a damaged venv missing pyvenv.cfg), and an older
+ * install can lack a2a-sdk. Such a shim fails with "failed to locate
+ * pyvenv.cfg" or "TypeError: NoneType takes no arguments" instead of starting
+ * the proxy, so it must not be reported as an installed LiteLLM.
+ */
+function isLitellmCandidateHealthy(filePath, { exists, readFileSync, defaultVenvDir }) {
+  if (!/\.exe$/i.test(filePath)) return true;
+  let pythonPath = '';
+  try {
+    pythonPath = extractShimPythonPath(readFileSync(filePath));
+  } catch {
+    return false;
+  }
+  if (!pythonPath) {
+    // Unknown exe layout: accept it only if the default uv tool venv is intact.
+    return isLitellmVenvHealthy(defaultVenvDir, { exists, readFileSync });
+  }
+  const scriptsDir = path.dirname(pythonPath);
+  if (path.basename(scriptsDir).toLowerCase() === 'scripts') {
+    return isLitellmVenvHealthy(path.dirname(scriptsDir), { exists, readFileSync });
+  }
+  // Non-venv interpreter (for example a global pip install).
+  try {
+    return (
+      exists(pythonPath) &&
+      hasLitellmSitePackages(path.join(path.dirname(pythonPath), 'Lib', 'site-packages'), exists)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function powershellPath(env = process.env) {
+  const root = env.SystemRoot || env.windir || 'C:\\Windows';
+  return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+/**
+ * Detects Claude Code, LiteLLM and uv without relying on the current process
+ * PATH alone: the official Claude Code installer puts its binary into
+ * `~/.local/bin`, which is not visible to an already running process.
+ */
+function detectDependencies(options = {}) {
+  const {
+    homeDir = os.homedir(),
+    platform = process.platform,
+    exists = fs.existsSync,
+    readFileSync = fs.readFileSync,
+    which = defaultWhich,
+    env = process.env,
+  } = options;
+  const win = platform === 'win32';
+  const localBin = path.join(homeDir, '.local', 'bin');
+  const localAppData = win ? env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local') : '';
+  const appData = win ? env.APPDATA || path.join(homeDir, 'AppData', 'Roaming') : '';
+  const uvToolDir = env.UV_TOOL_DIR || (appData ? path.join(appData, 'uv', 'tools') : '');
+  const defaultLitellmVenv = uvToolDir ? path.join(uvToolDir, 'litellm') : '';
+
+  const claudePath = firstExisting(
+    [
+      win ? path.join(localBin, 'claude.exe') : path.join(localBin, 'claude'),
+      which(win ? ['claude.cmd', 'claude.exe', 'claude'] : ['claude']),
+    ],
+    exists,
+  );
+
+  const litellmCandidates = [
+    win ? path.join(localBin, 'litellm.exe') : path.join(localBin, 'litellm'),
+    which(win ? ['litellm.exe', 'litellm.cmd', 'litellm'] : ['litellm']),
+  ];
+  const isHealthyCandidate = (candidate) =>
+    !win ||
+    isLitellmCandidateHealthy(candidate, { exists, readFileSync, defaultVenvDir: defaultLitellmVenv });
+  let litellmPath = null;
+  for (const candidate of litellmCandidates) {
+    if (!candidate) continue;
+    try {
+      if (!exists(candidate)) continue;
+    } catch {
+      continue;
+    }
+    if (isHealthyCandidate(candidate)) {
+      litellmPath = path.resolve(candidate);
+      break;
+    }
+  }
+
+  const uvCandidates = [win ? path.join(localBin, 'uv.exe') : path.join(localBin, 'uv')];
+  if (win && localAppData) {
+    uvCandidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'uv.exe'));
+  }
+  uvCandidates.push(which(win ? ['uv.exe', 'uv.cmd', 'uv'] : ['uv']));
+  const uvPath = firstExisting(uvCandidates, exists);
+
+  return {
+    claude: { found: Boolean(claudePath), path: claudePath || '' },
+    litellm: { found: Boolean(litellmPath), path: litellmPath || '' },
+    uv: { found: Boolean(uvPath), path: uvPath || '' },
+  };
+}
+
+function planDependencySteps({ detection, mode, platform = process.platform }) {
+  const steps = [];
+  if (!detection || !detection.claude || !detection.claude.found) {
+    steps.push({ id: 'claude', message: 'Устанавливаю Claude Code…' });
+  }
+  if (mode === 'proxy') {
+    const litellmFound = Boolean(detection && detection.litellm && detection.litellm.found);
+    if (!litellmFound) {
+      if (!detection || !detection.uv || !detection.uv.found) {
+        steps.push({ id: 'uv', message: 'Устанавливаю uv…' });
+      }
+      steps.push({
+        id: 'litellm',
+        message: 'Устанавливаю или восстанавливаю LiteLLM — это может занять несколько минут…',
+      });
+    }
+  }
+  if (platform !== 'win32') {
+    // The distributed build is Windows-only; keep detection usable elsewhere.
+    return steps.map((step) => ({ ...step, unsupported: true }));
+  }
+  return steps;
+}
+
+function litellmToolDirFromEnvironment(options = {}) {
+  const { env = process.env, homeDir = os.homedir() } = options;
+  const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+  const uvToolDir = env.UV_TOOL_DIR || path.join(appData, 'uv', 'tools');
+  const dir = path.resolve(uvToolDir, 'litellm');
+  try {
+    // Running processes report long paths in CIM even when launched via an
+    // 8.3 short path, so compare against the canonical path when possible.
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+function stopLitellmToolProcesses(toolDir, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    spawnFn = spawn,
+    timeoutMs = 20000,
+  } = options;
+  if (platform !== 'win32' || !toolDir) return Promise.resolve({ stopped: true });
+  return new Promise((resolve) => {
+    let settled = false;
+    let child = null;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    try {
+      child = spawnFn(
+        powershellPath(env),
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', STOP_LITELLM_PROCESSES_SCRIPT],
+        {
+          windowsHide: true,
+          stdio: 'ignore',
+          env: { ...env, TR_STOP_TOOL_DIR: toolDir },
+        },
+      );
+    } catch {
+      finish({ stopped: false });
+      return;
+    }
+    timer = setTimeout(() => {
+      try {
+        if (child && typeof child.kill === 'function') child.kill();
+      } catch {
+        /* ignore */
+      }
+      finish({ stopped: false });
+    }, timeoutMs);
+    if (typeof child.on === 'function') {
+      child.on('error', () => finish({ stopped: false }));
+      child.on('close', (code) => finish({ stopped: code === 0 }));
+    } else {
+      finish({ stopped: true });
+    }
+  });
+}
+
+function buildStepCommand(stepId, detection, { platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'win32') return null;
+  const ps = powershellPath(env);
+  if (stepId === 'claude') {
+    return {
+      command: ps,
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', CLAUDE_INSTALL_SCRIPT],
+      timeoutMs: TIMEOUTS.claude,
+    };
+  }
+  if (stepId === 'uv') {
+    return {
+      command: ps,
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', UV_INSTALL_SCRIPT],
+      timeoutMs: TIMEOUTS.uv,
+    };
+  }
+  if (stepId === 'litellm') {
+    const uvPath = detection && detection.uv && detection.uv.found ? detection.uv.path : '';
+    if (!uvPath) return null;
+    return {
+      command: uvPath,
+      // --force is required so a stale/broken uv tool environment is replaced
+      // instead of being reported as already installed. --with pins the A2A
+      // runtime dependency that litellm[proxy] forgets to declare.
+      args: [
+        'tool',
+        'install',
+        '--force',
+        '--python',
+        LITELLM_PYTHON,
+        '--with',
+        LITELLM_A2A_PACKAGE,
+        LITELLM_PACKAGE,
+      ],
+      timeoutMs: TIMEOUTS.litellm,
+    };
+  }
+  return null;
+}
+
+function runCommandProcess(command, args, options = {}) {
+  const { timeoutMs = 10 * 60 * 1000, spawnFn = spawn, env = process.env } = options;
+  return new Promise((resolve) => {
+    let settled = false;
+    let output = '';
+    let timer = null;
+    let child = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+
+    try {
+      child = spawnFn(command, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+      });
+    } catch {
+      resolve({ ok: false, code: 'SPAWN_FAILED', output: '' });
+      return;
+    }
+
+    timer = setTimeout(() => {
+      try {
+        if (child && typeof child.kill === 'function') child.kill();
+      } catch {
+        /* ignore */
+      }
+      finish({ ok: false, code: 'TIMEOUT', output });
+    }, timeoutMs);
+
+    const collect = (chunk) => {
+      if (output.length < 8192) output += String(chunk);
+    };
+    if (child.stdout && typeof child.stdout.on === 'function') child.stdout.on('data', collect);
+    if (child.stderr && typeof child.stderr.on === 'function') child.stderr.on('data', collect);
+    if (typeof child.on === 'function') {
+      child.on('error', () => finish({ ok: false, code: 'SPAWN_FAILED', output }));
+      child.on('close', (code) => finish({ ok: code === 0, code: code === 0 ? 'OK' : `EXIT_${code}`, output }));
+    }
+  });
+}
+
+const DONE_MESSAGES = {
+  claude: 'Claude Code установлен.',
+  uv: 'uv установлен.',
+  litellm: 'LiteLLM установлен.',
+};
+
+const FAILED_MESSAGES = {
+  claude: 'Не удалось установить Claude Code.',
+  uv: 'Не удалось установить uv.',
+  litellm: 'Не удалось установить LiteLLM.',
+};
+
+/**
+ * Installs every missing component for the chosen mode. Never throws: each
+ * step reports `installed` or `failed` with a stable code, and detection is
+ * re-run after every step so the caller gets fresh tool paths.
+ */
+async function ensureDependencies(options = {}) {
+  const {
+    mode = 'direct',
+    platform = process.platform,
+    detectOptions = {},
+    runCommand = (command, args, runOptions) =>
+      runCommandProcess(command, args, { timeoutMs: runOptions.timeoutMs }),
+    stopLitellmProcesses = stopLitellmToolProcesses,
+    onProgress = () => {},
+  } = options;
+
+  const detectOnce = () => detectDependencies({ platform, ...detectOptions });
+  let detection = detectOnce();
+  const results = {};
+  for (const key of ['claude', 'litellm', 'uv']) {
+    results[key] = { status: detection[key].found ? 'present' : 'skipped' };
+  }
+
+  const steps = planDependencySteps({ detection, mode, platform });
+  for (const step of steps) {
+    const { id } = step;
+    if (step.unsupported) {
+      results[id] = { status: 'failed', code: 'UNSUPPORTED' };
+      onProgress({ id, status: 'failed', message: FAILED_MESSAGES[id] });
+      continue;
+    }
+    onProgress({ id, status: 'start', message: step.message });
+
+    let outcome = null;
+    if (id === 'litellm') detection = detectOnce();
+    const command = buildStepCommand(id, detection, { platform });
+    if (!command) {
+      outcome = { ok: false, code: id === 'litellm' ? 'UV_NOT_AVAILABLE' : 'UNSUPPORTED' };
+    } else {
+      if (id === 'litellm' && platform === 'win32') {
+        try {
+          const toolDir = litellmToolDirFromEnvironment({
+            env: detectOptions.env || process.env,
+            homeDir: detectOptions.homeDir || os.homedir(),
+          });
+          await stopLitellmProcesses(toolDir, {
+            platform,
+            env: detectOptions.env || process.env,
+          });
+        } catch {
+          /* best effort: the installer still runs and reports its own error */
+        }
+      }
+      try {
+        outcome = await runCommand(command.command, command.args, {
+          timeoutMs: command.timeoutMs,
+          step: id,
+        });
+      } catch {
+        outcome = { ok: false, code: 'SPAWN_FAILED' };
+      }
+    }
+
+    detection = detectOnce();
+    const found = Boolean(detection[id] && detection[id].found);
+    if (outcome && outcome.ok && found) {
+      results[id] = { status: 'installed', path: detection[id].path };
+      onProgress({ id, status: 'done', message: DONE_MESSAGES[id] });
+    } else {
+      const code = outcome && !outcome.ok ? outcome.code || 'INSTALL_FAILED' : 'NOT_DETECTED';
+      results[id] = { status: 'failed', code };
+      onProgress({ id, status: 'failed', message: FAILED_MESSAGES[id] });
+    }
+  }
+
+  return {
+    ok: steps.every((step) => results[step.id] && results[step.id].status === 'installed'),
+    detection,
+    results,
+  };
+}
+
+module.exports = {
+  CLAUDE_INSTALL_URL,
+  UV_INSTALL_URL,
+  LITELLM_PACKAGE,
+  LITELLM_A2A_PACKAGE,
+  LITELLM_PYTHON,
+  CLAUDE_INSTALL_SCRIPT,
+  UV_INSTALL_SCRIPT,
+  STOP_LITELLM_PROCESSES_SCRIPT,
+  detectDependencies,
+  planDependencySteps,
+  litellmToolDirFromEnvironment,
+  stopLitellmToolProcesses,
+  buildStepCommand,
+  runCommandProcess,
+  ensureDependencies,
+};

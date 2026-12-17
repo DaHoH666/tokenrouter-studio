@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TokenRouter Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+  <canvas class="snow-layer" id="snow-layer" aria-hidden="true"></canvas>
+
+  <div class="app">
+    <aside class="rail" aria-label="Ход установки">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="assets/logo.svg" alt="" width="36" height="36">
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">TokenRouter Studio</span>
+          <span class="brand-sub">Установщик для Claude Code</span>
+        </span>
+      </div>
+
+      <ol class="steps" id="stepper" aria-label="Этапы">
+        <li class="step is-current" data-step="1" aria-current="step">
+          <span class="step-dot" aria-hidden="true">
+            <span class="step-num">1</span>
+            <svg class="step-check" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+          </span>
+          <span class="step-label">Ключ API</span>
+        </li>
+        <li class="step" data-step="2">
+          <span class="step-dot" aria-hidden="true">
+            <span class="step-num">2</span>
+            <svg class="step-check" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+          </span>
+          <span class="step-label">Модель</span>
+        </li>
+        <li class="step" data-step="3">
+          <span class="step-dot" aria-hidden="true">
+            <span class="step-num">3</span>
+            <svg class="step-check" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+          </span>
+          <span class="step-label">Установка</span>
+        </li>
+      </ol>
+
+      <div class="rail-footer">
+        <div class="rail-note">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="10.5" width="14" height="9" rx="2"></rect>
+            <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"></path>
+          </svg>
+          <p>Ключ отправляется только на <strong>api.tokenrouter.com</strong>. Приложение не пишет его в логи и не хранит на сервере.</p>
+        </div>
+        <p class="rail-dev">Разработчик: <strong>DaHoH666</strong></p>
+        <p class="rail-version" id="app-version">TokenRouter Studio</p>
+      </div>
+    </aside>
+
+    <main class="stage" id="main" tabindex="-1">
+      <div class="stage-glow" aria-hidden="true"></div>
+
+      <nav class="screen-nav" aria-label="Навигация по страницам">
+        <button type="button" class="btn btn-ghost btn-sm" id="nav-back" disabled>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"></path></svg>
+          <span class="btn-label">Вернуться назад</span>
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" id="nav-home" disabled>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5L12 4l8 7.5"></path><path d="M6.5 10.5V20h11v-9.5"></path></svg>
+          <span class="btn-label">Вернуться на главную</span>
+        </button>
+      </nav>
+
+      <!-- Шаг 1: ключ -->
+      <section class="screen is-active" data-screen="key" aria-labelledby="key-title">
+        <div class="screen-top">
+          <p class="eyebrow">Шаг 1 из 3</p>
+          <div class="screen-top-actions">
+            <span class="newyear-badge" id="newyear-badge" hidden></span>
+            <button type="button" class="theme-toggle" id="newyear-toggle" role="switch" aria-checked="false">
+              <svg class="theme-toggle-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2v20M3.3 7l17.4 10M20.7 7L3.3 17"></path>
+                <path d="M9.5 4l2.5 2.2L14.5 4M9.5 20l2.5-2.2 2.5 2.2"></path>
+                <path d="M4.6 10.2l3.1-.9-.8-3.1M19.4 13.8l-3.1.9.8 3.1M4.6 13.8l3.1.9-.8 3.1M19.4 10.2l-3.1-.9.8-3.1"></path>
+              </svg>
+              <span class="theme-toggle-label">Новогоднее оформление</span>
+              <span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-thumb"></span></span>
+            </button>
+          </div>
+        </div>
+        <h1 id="key-title" tabindex="-1">Подключите TokenRouter к Claude Code</h1>
+        <p class="lead">Вставьте API-ключ — приложение проверит его на api.tokenrouter.com, загрузит актуальный каталог моделей и соберёт готовый профиль запуска.</p>
+
+        <form class="panel form" id="key-form" novalidate>
+          <div class="field">
+            <label for="api-key">API-ключ TokenRouter</label>
+            <div class="input-wrap">
+              <input id="api-key" name="api-key" type="password" placeholder="sk-..." autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="key-hint key-error">
+              <button type="button" class="icon-btn input-toggle" id="toggle-key" aria-label="Показать ключ" title="Показать ключ" aria-pressed="false">
+                <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path>
+                  <circle cx="12" cy="12" r="2.8"></circle>
+                </svg>
+                <svg class="icon-eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 4l16 16"></path>
+                  <path d="M9.9 5.8A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.1 3.9"></path>
+                  <path d="M6.2 7.6A16.6 16.6 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.4 0 2.7-.3 3.9-.8"></path>
+                  <path d="M10.2 10.2a2.8 2.8 0 0 0 3.6 3.6"></path>
+                </svg>
+              </button>
+            </div>
+            <p class="hint" id="key-hint">Ключ создаётся в кабинете TokenRouter в разделе API Keys. <button type="button" class="link-btn" id="open-tokenrouter">Открыть tokenrouter.com</button></p>
+            <p class="field-error" id="key-error" role="alert" hidden></p>
+          </div>
+
+          <label class="check-row" for="remember-key">
+            <input type="checkbox" id="remember-key">
+            <span class="check-box" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+            </span>
+            <span class="check-text">
+              <span class="check-label">Запомнить ключ на этом устройстве</span>
+              <span class="check-hint" id="remember-hint">Шифруется средствами ОС. Без этой опции ключ хранится только в памяти до закрытия окна.</span>
+            </span>
+          </label>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="key-submit">
+              <span class="btn-label">Проверить ключ</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="btn btn-ghost" id="forget-key" hidden>Забыть сохранённый ключ</button>
+          </div>
+
+          <div class="notice notice-error" id="key-error-banner" role="alert" hidden>
+            <p id="key-error-text"></p>
+            <button type="button" class="link-btn" id="copy-key-error">Скопировать детали ошибки</button>
+          </div>
+        </form>
+        <div class="app-foot">
+          <p class="app-credit">TokenRouter Studio · Разработчик <strong>DaHoH666</strong></p>
+          <button type="button" class="link-btn link-danger" id="uninstall-open">Удалить программу и данные</button>
+        </div>
+      </section>
+
+      <!-- Шаг 2: модель -->
+      <section class="screen" data-screen="model" aria-labelledby="model-title" hidden>
+        <p class="eyebrow">Шаг 2 из 3</p>
+        <div class="screen-head">
+          <div>
+            <h1 id="model-title" tabindex="-1">Выберите модель</h1>
+            <p class="lead" id="catalog-meta">Каталог загружается с TokenRouter…</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="refresh-models">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5"></path>
+              <path d="M4 4v4.5h4.5"></path>
+              <path d="M4 13a8 8 0 0 0 14.3 4.3L20 15.5"></path>
+              <path d="M20 20v-4.5h-4.5"></path>
+            </svg>
+            <span class="btn-label">Обновить каталог</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="notice notice-error" id="catalog-error" role="alert" hidden>
+          <p id="catalog-error-text"></p>
+          <button type="button" class="link-btn" id="retry-catalog">Повторить загрузку каталога</button>
+        </div>
+
+        <div class="catalog-controls">
+          <div class="field search-field">
+            <label for="model-search">Поиск по каталогу</label>
+            <div class="input-wrap">
+              <svg class="input-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5"></circle>
+                <path d="M16 16l4.5 4.5"></path>
+              </svg>
+              <input id="model-search" type="search" placeholder="Например, deepseek или flash" autocomplete="off" spellcheck="false">
+              <button type="button" class="icon-btn input-clear" id="clear-search" aria-label="Очистить поиск" title="Очистить поиск" hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="filter-row" role="group" aria-label="Фильтр каталога">
+            <button type="button" class="chip is-active" data-filter="all" aria-pressed="true" id="filter-all">Все</button>
+            <button type="button" class="chip" data-filter="free" aria-pressed="false" id="filter-free">Бесплатные</button>
+          </div>
+        </div>
+
+        <div class="panel list-panel">
+          <div class="skeleton-list" id="model-skeleton" hidden aria-hidden="true">
+            <div class="skeleton-row"><span class="skeleton-dot"></span><span class="skeleton-lines"><span class="skeleton-line w-60"></span><span class="skeleton-line w-35"></span></span></div>
+            <div class="skeleton-row"><span class="skeleton-dot"></span><span class="skeleton-lines"><span class="skeleton-line w-45"></span><span class="skeleton-line w-30"></span></span></div>
+            <div class="skeleton-row"><span class="skeleton-dot"></span><span class="skeleton-lines"><span class="skeleton-line w-70"></span><span class="skeleton-line w-40"></span></span></div>
+            <div class="skeleton-row"><span class="skeleton-dot"></span><span class="skeleton-lines"><span class="skeleton-line w-50"></span><span class="skeleton-line w-30"></span></span></div>
+          </div>
+          <div class="model-list" id="model-list" role="radiogroup" aria-label="Модели TokenRouter" aria-describedby="model-error"></div>
+          <p class="field-error list-error" id="model-error" role="alert" hidden></p>
+          <div class="empty-state" id="model-empty" hidden>
+            <p class="empty-title">Модели не нашлись</p>
+            <p class="empty-text">Измените запрос или сбросьте фильтр — каталог загружен с TokenRouter.</p>
+            <button type="button" class="btn btn-ghost btn-sm" id="reset-catalog">Сбросить поиск и фильтр</button>
+          </div>
+        </div>
+
+        <div class="footer-actions">
+          <button type="button" class="btn btn-ghost" id="back-to-key">Изменить ключ</button>
+          <button type="button" class="btn btn-primary" id="to-install">
+            <span class="btn-label">Настроить установку</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- Шаг 3: установка -->
+      <section class="screen" data-screen="install" aria-labelledby="install-title" hidden>
+        <p class="eyebrow">Шаг 3 из 3</p>
+        <h1 id="install-title" tabindex="-1">Соберите профиль запуска</h1>
+        <p class="lead">Проверьте параметры — приложение создаст папку с профилем Claude Code и лаунчерами для Windows, Linux и macOS.</p>
+
+        <div class="panel summary" aria-label="Выбранные параметры">
+          <dl class="summary-list">
+            <div class="summary-row">
+              <dt>Модель</dt>
+              <dd id="summary-model"></dd>
+            </div>
+            <div class="summary-row">
+              <dt>API-ключ</dt>
+              <dd id="summary-key" class="mono"></dd>
+            </div>
+          </dl>
+        </div>
+
+        <fieldset class="mode-group">
+          <legend class="group-label">Режим подключения</legend>
+          <div class="mode-list">
+            <label class="mode-card">
+              <input type="radio" name="mode" value="direct">
+              <span class="mode-body">
+                <span class="mode-head">
+                  <span class="mode-title">Напрямую через TokenRouter</span>
+                  <span class="mode-radio" aria-hidden="true"></span>
+                </span>
+                <span class="mode-desc">Claude Code обращается к api.tokenrouter.com по упрощённому Anthropic-совместимому интерфейсу. Без мышления и изображений; для части бесплатных моделей может не работать.</span>
+                <span class="mode-meta">Только текст · для совместимых моделей</span>
+              </span>
+            </label>
+            <label class="mode-card">
+              <input type="radio" name="mode" value="proxy" checked>
+              <span class="mode-body">
+                <span class="mode-head">
+                  <span class="mode-title">Через локальный LiteLLM-прокси</span>
+                  <span class="mode-radio" aria-hidden="true"></span>
+                </span>
+                <span class="mode-desc">Локальный прокси на 127.0.0.1 (у каждого профиля свой порт) добавляет видимое мышление и поддержку изображений для DeepSeek и других OpenAI-совместимых моделей.</span>
+                <span class="mode-meta" id="litellm-status"></span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="notice notice-info" id="proxy-help" hidden>
+          <p>LiteLLM не найден. Приложение само установит uv и LiteLLM при нажатии «Установить профиль» — устанавливать их вручную не нужно.</p>
+        </div>
+
+        <div class="panel install-options">
+          <div class="option-row">
+            <div class="option-text">
+              <p class="option-label">Папка установки</p>
+              <p class="option-value mono" id="install-path"></p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="change-folder">Изменить папку</button>
+          </div>
+          <div class="option-divider"></div>
+          <div class="option-row">
+            <div class="option-text">
+              <p class="option-label">Claude Code</p>
+              <p class="option-value" id="claude-status"></p>
+            </div>
+          </div>
+          <div class="option-divider" id="shortcut-divider"></div>
+          <label class="check-row option-check" for="create-shortcut" id="shortcut-row">
+            <input type="checkbox" id="create-shortcut" checked>
+            <span class="check-box" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+            </span>
+            <span class="check-text">
+              <span class="check-label">Создать ярлык на рабочем столе</span>
+            </span>
+          </label>
+          <div class="option-divider"></div>
+          <label class="check-row option-check" for="bypass-permissions" id="bypass-row">
+            <input type="checkbox" id="bypass-permissions" checked aria-describedby="bypass-hint">
+            <span class="check-box" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+            </span>
+            <span class="check-text">
+              <span class="check-label">Bypass permissions — без подтверждений</span>
+              <span class="check-hint" id="bypass-hint">Профиль включит permissions.defaultMode: bypassPermissions — Claude Code будет выполнять команды и правки файлов без запросов подтверждения. Оставляйте включённым только для доверенных задач и проектов.</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="notice notice-info" id="claude-help" hidden>
+          <p>Claude Code не найден. Приложение само установит его вместе с профилем — устанавливать вручную не нужно.</p>
+        </div>
+
+        <div class="panel files-panel">
+          <p class="panel-title">Будут созданы файлы</p>
+          <ul class="file-list" id="file-list"></ul>
+        </div>
+
+        <p class="fine-print" id="install-fine-print">Профиль включает режим bypassPermissions: Claude Code выполняет команды и правки без запросов подтверждения. В файле профиля будет храниться ваш API-ключ.</p>
+
+        <p class="dep-progress" id="dep-progress" role="status" aria-live="polite" hidden></p>
+
+        <div class="notice notice-error" id="install-error" role="alert" hidden>
+          <p id="install-error-text"></p>
+          <button type="button" class="link-btn" id="copy-install-error">Скопировать детали ошибки</button>
+        </div>
+
+        <div class="footer-actions">
+          <button type="button" class="btn btn-ghost" id="back-to-model">Назад к выбору модели</button>
+          <button type="button" class="btn btn-primary" id="install-submit">
+            <span class="btn-label">Установить профиль</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Шаг 4: готово -->
+      <section class="screen" data-screen="done" aria-labelledby="done-title" hidden>
+        <div class="success-hero">
+          <div class="success-mark" id="success-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+              <circle class="success-ring" cx="32" cy="32" r="29" stroke="currentColor" stroke-width="2"></circle>
+              <path class="success-check" d="M20 33.5l8 8 16-18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+          </div>
+          <p class="eyebrow">Готово</p>
+          <h1 id="done-title" tabindex="-1">Профиль установлен</h1>
+          <p class="lead" id="done-lead"></p>
+        </div>
+
+        <div class="panel done-panel">
+          <div class="option-row">
+            <div class="option-text">
+              <p class="option-label">Папка профиля</p>
+              <p class="option-value mono" id="done-path"></p>
+            </div>
+          </div>
+          <div class="option-divider"></div>
+          <p class="panel-title">Файлы профиля</p>
+          <ul class="file-list" id="done-files"></ul>
+        </div>
+
+        <div class="notice notice-info" id="done-deps-warning" hidden>
+          <p id="done-deps-text"></p>
+          <button type="button" class="btn btn-ghost btn-sm" id="retry-deps">
+            <span class="btn-label">Повторить установку компонентов</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="notice notice-error" id="done-error" role="alert" hidden>
+          <p id="done-error-text"></p>
+        </div>
+
+        <div class="done-actions">
+          <button type="button" class="btn btn-primary" id="launch-claude">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5l12 7-12 7V5z"></path></svg>
+            <span class="btn-label">Запустить Claude Code</span>
+          </button>
+          <button type="button" class="btn btn-ghost" id="open-folder">Открыть папку профиля</button>
+          <button type="button" class="btn btn-ghost" id="install-another">Установить ещё модель</button>
+        </div>
+        <p class="fine-print" id="done-note">В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.</p>
+      </section>
+    </main>
+  </div>
+
+  <dialog class="confirm-dialog" id="uninstall-dialog" aria-labelledby="uninstall-title" aria-describedby="uninstall-desc">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="uninstall-title">Удалить программу и все её данные?</h2>
+        <p class="confirm-lead" id="uninstall-desc">TokenRouter Studio безвозвратно удалит созданные им файлы, а также Claude Code, LiteLLM, окружение uv и связанные с ними данные на этом компьютере. После подтверждения отменить удаление нельзя, а приложение закроется.</p>
+      </div>
+      <ul class="confirm-list" id="uninstall-list" aria-label="Что будет удалено"></ul>
+      <p class="confirm-note">Будут удалены Claude Code (<code>~/.claude</code> с настройками и историей сессий) и LiteLLM вместе с окружением uv и кэшами. Работающие Claude Code и LiteLLM-прокси будут остановлены. Посторонние программы и файлы, не созданные TokenRouter Studio, останутся на месте.</p>
+      <div class="notice notice-error" id="uninstall-error" role="alert" hidden>
+        <p id="uninstall-error-text"></p>
+        <button type="button" class="link-btn" id="copy-uninstall-error">Скопировать детали ошибки</button>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="uninstall-cancel">Отменить</button>
+        <button type="button" class="btn btn-danger" id="uninstall-confirm">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"></path></svg>
+          <span class="btn-label">Удалить программу и данные</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="sr-only" role="status" aria-live="polite" id="announcer"></div>
+  <script src="greeting.js"></script>
+  <script src="liquid-glass.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
