@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TokenRouter Studio — любая модель для Claude Code в три шага</title>
+  <meta name="description" content="TokenRouter Studio — открытое приложение для Windows: проверяет API-ключ TokenRouter, показывает каталог моделей и собирает готовый профиль Claude Code с локальным LiteLLM-прокси.">
+  <meta name="theme-color" content="#0a0c11">
+  <link rel="canonical" href="https://dahoh666.github.io/tokenrouter-studio/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="TokenRouter Studio">
+  <meta property="og:title" content="TokenRouter Studio — один ключ, любая модель в Claude Code">
+  <meta property="og:description" content="Проверка ключа, каталог моделей TokenRouter и готовый профиль Claude Code с локальным LiteLLM-прокси. Portable EXE для Windows, MIT.">
+  <meta property="og:url" content="https://dahoh666.github.io/tokenrouter-studio/">
+  <meta property="og:image" content="https://dahoh666.github.io/tokenrouter-studio/assets/og.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:locale" content="ru_RU">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TokenRouter Studio — один ключ, любая модель в Claude Code">
+  <meta name="twitter:description" content="Проверка ключа, каталог моделей TokenRouter и готовый профиль Claude Code с локальным LiteLLM-прокси.">
+  <meta name="twitter:image" content="https://dahoh666.github.io/tokenrouter-studio/assets/og.png">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="preload" href="assets/fonts/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/unbounded-lat.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+
+  <div class="ambient" aria-hidden="true">
+    <span class="ambient-blob b1"></span>
+    <span class="ambient-blob b2"></span>
+    <span class="ambient-blob b3"></span>
+    <span class="ambient-grid"></span>
+  </div>
+
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <a class="brand" href="#top" aria-label="TokenRouter Studio — наверх">
+        <img src="assets/logo.svg" width="34" height="34" alt="">
+        <span>TokenRouter Studio</span>
+      </a>
+      <nav class="topnav" aria-label="Разделы страницы">
+        <a href="#features">Возможности</a>
+        <a href="#how">Как работает</a>
+        <a href="#shots">Экраны</a>
+        <a href="#security">Безопасность</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="btn btn-ghost btn-sm btn-icon" href="https://github.com/DaHoH666/tokenrouter-studio" rel="noopener">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2.18c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">Скачать</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <div class="hero-badges" data-reveal>
+            <span class="tag tag-ver">v1.0.0</span>
+            <span class="tag">Windows 10/11 x64</span>
+            <span class="tag">MIT</span>
+          </div>
+          <h1 data-reveal style="--d:60ms">Один ключ.<br><span class="grad-text">Любая модель</span><br>в Claude&nbsp;Code.</h1>
+          <p class="lead" data-reveal style="--d:120ms">TokenRouter Studio проверяет API-ключ, показывает каталог моделей TokenRouter и собирает готовый профиль Claude&nbsp;Code: лаунчеры, локальный LiteLLM-прокси и автоустановку компонентов.</p>
+          <div class="cta-row" data-reveal style="--d:180ms">
+            <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe" download>
+              <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+              <span>Скачать для Windows</span>
+              <span class="btn-meta">106 МБ</span>
+            </a>
+            <a class="btn btn-ghost btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio" rel="noopener">Исходный код на GitHub</a>
+          </div>
+          <p class="fineprint" data-reveal style="--d:240ms">Portable EXE, установка не нужна. Без телеметрии и учётных записей.</p>
+        </div>
+
+        <!-- Signature interactive routing map -->
+        <div class="hero-visual" data-reveal style="--d:160ms">
+          <div class="routing-panel" id="rm-panel">
+            <div class="rm-head">
+              <span class="rm-title"><i class="live-dot" aria-hidden="true"></i>Каталог моделей</span>
+              <span class="rm-mode">LiteLLM-прокси</span>
+            </div>
+            <div class="rm-map" id="rm-map" role="group" aria-label="Демонстрационная карта маршрутизации: выберите модель">
+              <svg class="rm-lines" viewBox="0 0 560 480" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="rm-g" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0" stop-color="#5573f0" stop-opacity=".35"/>
+                    <stop offset="1" stop-color="#86a0ff"/>
+                  </linearGradient>
+                  <filter id="rm-blur" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+                </defs>
+                <g class="rm-lane is-on" data-i="0">
+                  <path class="rm-path" id="rm-p0" d="M148 240 C 224 240, 224 44, 300 44"/>
+                  <circle class="rm-pulse" r="4.5"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#rm-p0"/></animateMotion></circle>
+                  <circle class="rm-pulse-halo" r="10"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#rm-p0"/></animateMotion></circle>
+                </g>
+                <g class="rm-lane" data-i="1">
+                  <path class="rm-path" id="rm-p1" d="M148 240 C 224 240, 224 140, 300 140"/>
+                  <circle class="rm-pulse" r="4.5"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".2s"><mpath href="#rm-p1"/></animateMotion></circle>
+                  <circle class="rm-pulse-halo" r="10"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".2s"><mpath href="#rm-p1"/></animateMotion></circle>
+                </g>
+                <g class="rm-lane" data-i="2">
+                  <path class="rm-path" id="rm-p2" d="M148 240 C 224 240, 224 236, 300 236"/>
+                  <circle class="rm-pulse" r="4.5"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".4s"><mpath href="#rm-p2"/></animateMotion></circle>
+                  <circle class="rm-pulse-halo" r="10"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".4s"><mpath href="#rm-p2"/></animateMotion></circle>
+                </g>
+                <g class="rm-lane" data-i="3">
+                  <path class="rm-path" id="rm-p3" d="M148 240 C 224 240, 224 332, 300 332"/>
+                  <circle class="rm-pulse" r="4.5"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".6s"><mpath href="#rm-p3"/></animateMotion></circle>
+                  <circle class="rm-pulse-halo" r="10"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".6s"><mpath href="#rm-p3"/></animateMotion></circle>
+                </g>
+                <g class="rm-lane" data-i="4">
+                  <path class="rm-path" id="rm-p4" d="M148 240 C 224 240, 224 428, 300 428"/>
+                  <circle class="rm-pulse" r="4.5"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".8s"><mpath href="#rm-p4"/></animateMotion></circle>
+                  <circle class="rm-pulse-halo" r="10"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".8s"><mpath href="#rm-p4"/></animateMotion></circle>
+                </g>
+              </svg>
+
+              <div class="rm-key" aria-hidden="true">
+                <span class="rm-key-icon">
+                  <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="8" cy="12" r="4.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12.4 12H21M17.5 12v3M20 12v2.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                </span>
+                <span class="rm-key-text"><b>API-ключ</b><small>TokenRouter</small></span>
+              </div>
+
+              <button class="rm-node is-active" type="button" aria-pressed="true"
+                data-i="0" data-id="deepseek/deepseek-v4.1-flash-1214-free" data-slug="deepseek-deepseek-v4-1-flash-1214-free" data-port="4778" data-eps="anthropic,openai">
+                <span class="rm-dot" aria-hidden="true"></span>
+                <span class="rm-text"><span class="rm-name">deepseek-v4.1-flash-1214-free</span><span class="rm-sub">deepseek · бесплатно · рекомендуется</span></span>
+              </button>
+              <button class="rm-node" type="button" aria-pressed="false"
+                data-i="1" data-id="anthropic/claude-sonnet-5-5" data-slug="anthropic-claude-sonnet-5-5" data-port="4312" data-eps="anthropic">
+                <span class="rm-dot" aria-hidden="true"></span>
+                <span class="rm-text"><span class="rm-name">claude-sonnet-5-5</span><span class="rm-sub">anthropic · платно</span></span>
+              </button>
+              <button class="rm-node" type="button" aria-pressed="false"
+                data-i="2" data-id="openai/gpt-5.2" data-slug="openai-gpt-5-2" data-port="4456" data-eps="openai">
+                <span class="rm-dot" aria-hidden="true"></span>
+                <span class="rm-text"><span class="rm-name">gpt-5.2</span><span class="rm-sub">openai · платно</span></span>
+              </button>
+              <button class="rm-node" type="button" aria-pressed="false"
+                data-i="3" data-id="google/gemini-3-pro" data-slug="google-gemini-3-pro" data-port="4620" data-eps="anthropic,openai">
+                <span class="rm-dot" aria-hidden="true"></span>
+                <span class="rm-text"><span class="rm-name">gemini-3-pro</span><span class="rm-sub">google · платно</span></span>
+              </button>
+              <button class="rm-node" type="button" aria-pressed="false"
+                data-i="4" data-id="qwen/qwen3-coder-free" data-slug="qwen-qwen3-coder-free" data-port="4387" data-eps="openai">
+                <span class="rm-dot" aria-hidden="true"></span>
+                <span class="rm-text"><span class="rm-name">qwen3-coder-free</span><span class="rm-sub">qwen · бесплатно</span></span>
+              </button>
+            </div>
+            <div class="rm-readout" aria-live="polite">
+              <div class="rm-readout-row">
+                <span class="rm-k">Профиль</span>
+                <code class="rm-slug" id="rm-slug">deepseek-deepseek-v4-1-flash-1214-free</code>
+              </div>
+              <div class="rm-readout-row rm-readout-sub">
+                <span class="rm-k">Локальный прокси</span>
+                <code class="rm-addr">127.0.0.1:<b id="rm-port">4778</b></code>
+                <span class="rm-eps" id="rm-eps"><span>anthropic</span><span>openai</span></span>
+              </div>
+            </div>
+          </div>
+          <p class="rm-note">Демонстрация интерфейса на вымышленных данных: нажмите на модель, чтобы выбрать маршрут.</p>
+        </div>
+      </div>
+
+      <div class="wrap">
+        <dl class="stats" data-reveal>
+          <div><dt>3 шага</dt><dd>от ключа до готового профиля</dd></div>
+          <div><dt>4100–4899</dt><dd>постоянный локальный порт у каждого профиля</dd></div>
+          <div><dt>9 файлов</dt><dd>в папке профиля в режиме LiteLLM-прокси</dd></div>
+          <div><dt>90 тестов</dt><dd>node --test в CI на Windows, Node 22 и 24</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <h2>Не установщик, а <span class="grad-text">маршрутизатор</span></h2>
+          <p>Studio не просто прописывает ключ в конфиг. Он проверяет доступ, показывает, что умеет каждая модель, и собирает самодостаточную папку профиля, которую можно запускать одной командой.</p>
+        </div>
+
+        <div class="bento">
+          <article class="panel p-catalog" data-tilt data-reveal>
+            <h3>Каталог моделей с поиском и фильтрами</h3>
+            <p>Ключ проверяется запросом к <code>GET /v1/models</code> — и сразу загружается каталог: бесплатные и рекомендованные модели, провайдер, поддерживаемые эндпоинты.</p>
+            <div class="catalog-demo" aria-hidden="true">
+              <div class="cd-bar">
+                <span class="cd-search"><svg viewBox="0 0 24 24" width="14" height="14"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>deepseek</span>
+                <span class="cd-chip is-on">Бесплатные</span>
+                <span class="cd-chip">Рекомендованные</span>
+              </div>
+              <div class="cd-row is-on"><span class="cd-name">deepseek/deepseek-v4.1-flash-1214-free</span><span class="cd-tags"><i>бесплатно</i><i>рекомендуется</i></span></div>
+              <div class="cd-row"><span class="cd-name">qwen/qwen3-coder-free</span><span class="cd-tags"><i>бесплатно</i></span></div>
+              <div class="cd-row cd-dim"><span class="cd-name">openai/gpt-5.2</span><span class="cd-tags"><i>платно</i></span></div>
+            </div>
+          </article>
+
+          <article class="panel p-profile" data-tilt data-reveal style="--d:80ms">
+            <h3>Профиль — это папка</h3>
+            <p>Всё, что нужно Claude Code, лежит рядом: <code>%USERPROFILE%\.tokenrouter\profiles\&lt;модель&gt;</code>. Можно открыть, скопировать или удалить целиком.</p>
+            <ul class="file-tree" aria-label="Файлы профиля в режиме LiteLLM-прокси">
+              <li><i class="fi fi-json"></i>settings.&lt;slug&gt;.json</li>
+              <li><i class="fi fi-cfg"></i>config.yaml</li>
+              <li><i class="fi fi-env"></i>env</li>
+              <li><i class="fi fi-cmd"></i>proxy.cmd <span>proxy.sh</span></li>
+              <li><i class="fi fi-cmd"></i>launch-&lt;slug&gt;.cmd <span>launch-&lt;slug&gt;.sh</span></li>
+              <li><i class="fi fi-txt"></i>README.txt</li>
+              <li><i class="fi fi-py"></i>cache_optimizer.py</li>
+            </ul>
+          </article>
+
+          <article class="panel p-proxy" data-tilt data-reveal>
+            <h3>Два режима подключения</h3>
+            <div class="seg" role="group" aria-label="Режим подключения">
+              <button type="button" class="seg-btn is-on" data-proxy-mode="proxy" aria-pressed="true">LiteLLM-прокси</button>
+              <button type="button" class="seg-btn" data-proxy-mode="direct" aria-pressed="false">Напрямую</button>
+            </div>
+            <div class="proxy-body" data-proxy-panel="proxy">
+              <p>Рекомендуемый режим. Прокси на <code>127.0.0.1</code> ходит в TokenRouter через <code>/v1/chat/completions</code>, поэтому работают видимое мышление (reasoning) и изображения.</p>
+              <ul class="ticks">
+                <li>Свой постоянный порт из диапазона 4100–4899 — профили не конфликтуют</li>
+                <li>Мастер-ключ выводится детерминированно: переустановка не ломает запущенный прокси</li>
+                <li>Оптимизация префикс-кэша для DeepSeek</li>
+              </ul>
+            </div>
+            <div class="proxy-body" data-proxy-panel="direct" hidden>
+              <p>Упрощённый режим: Claude Code обращается к Anthropic-совместимому <code>/v1/messages</code> с заголовком <code>x-api-key</code>.</p>
+              <ul class="ticks ticks-warn">
+                <li>Без видимого мышления и изображений</li>
+                <li>Часть бесплатных моделей может не подойти</li>
+                <li>Никаких дополнительных компонентов и портов</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="panel p-auto" data-tilt data-reveal style="--d:80ms">
+            <h3>Компоненты ставятся сами</h3>
+            <p>Если Claude Code, uv или LiteLLM не найдены, приложение скачает и установит их официальными способами и проверит целостность окружения LiteLLM.</p>
+            <ul class="dep-list" aria-hidden="true">
+              <li><span class="dep-ic">C</span><span>Claude Code</span><i class="dep-ok">найден</i></li>
+              <li><span class="dep-ic">uv</span><span>uv</span><i class="dep-ok">установлен</i></li>
+              <li><span class="dep-ic">L</span><span>LiteLLM</span><i class="dep-ok">проверен</i></li>
+            </ul>
+          </article>
+
+          <article class="panel p-key" data-tilt data-reveal style="--d:160ms">
+            <h3>Ключ — только в памяти</h3>
+            <p>По умолчанию API-ключ живёт до закрытия окна. Запоминание — по галочке, в зашифрованном виде средствами ОС (<code>safeStorage</code>).</p>
+            <div class="key-demo" aria-hidden="true">
+              <code>sk-••••••••2026</code>
+              <span class="key-lock"><svg viewBox="0 0 24 24" width="14" height="14"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>safeStorage</span>
+            </div>
+          </article>
+
+          <article class="panel p-clean" data-tilt data-reveal>
+            <h3>Удаление без следов</h3>
+            <p>Кнопка «Удалить программу и данные» убирает профили, ярлыки, сохранённый ключ, данные приложения, сам EXE и установленные им компоненты — и ничего чужого.</p>
+            <div class="clean-cols">
+              <ul class="ticks">
+                <li>Профили в <code>.tokenrouter</code> и пользовательских папках</li>
+                <li>Ярлыки с меткой «(TokenRouter Studio)»</li>
+                <li>Ключ <code>credentials.bin</code> и кэш приложения</li>
+              </ul>
+              <ul class="ticks ticks-muted">
+                <li>Чужие программы в <code>~/.local/bin</code> не трогаются</li>
+                <li>Личные файлы вне путей установки остаются</li>
+                <li>Отложенный скрипт PowerShell удаляет себя сам</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="panel p-ny" data-tilt data-reveal style="--d:80ms" id="ny-card">
+            <div class="ny-head">
+              <h3>Новогоднее оформление</h3>
+              <button type="button" class="ny-toggle" id="ny-toggle" aria-pressed="false">Включить снег</button>
+            </div>
+            <p>В декабре и январе приложение предлагает золотую палитру, снегопад и приветствие по дате. При «Уменьшении движения» в системе снежинки рисуются статичным кадром.</p>
+            <div class="ny-stage" aria-hidden="true">
+              <span class="ny-flake" style="--x:6%;--s:14px;--t:3.4s;--dl:0s">❄</span>
+              <span class="ny-flake" style="--x:22%;--s:10px;--t:4.2s;--dl:.8s">❄</span>
+              <span class="ny-flake" style="--x:38%;--s:16px;--t:3.8s;--dl:.3s">❄</span>
+              <span class="ny-flake" style="--x:55%;--s:11px;--t:4.6s;--dl:1.2s">❄</span>
+              <span class="ny-flake" style="--x:71%;--s:15px;--t:3.5s;--dl:.6s">❄</span>
+              <span class="ny-flake" style="--x:86%;--s:10px;--t:4.1s;--dl:1.5s">❄</span>
+              <span class="ny-flake" style="--x:94%;--s:13px;--t:3.9s;--dl:.2s">❄</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- HOW IT WORKS -->
+    <section class="section section-alt" id="how">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <h2>Три шага до готового профиля</h2>
+          <p>Тот же порядок, что и в приложении. На каждом экране доступны «Вернуться назад» и «Вернуться на главную».</p>
+        </div>
+        <ol class="steps" data-steps data-reveal>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">1</span>
+            <h3>Ключ</h3>
+            <p>Вставьте API-ключ из раздела API Keys кабинета TokenRouter. Studio проверит его запросом <code>GET /v1/models</code> — ключ уходит только на <code>api.tokenrouter.com</code>.</p>
+            <code class="step-chip">GET https://api.tokenrouter.com/v1/models</code>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">2</span>
+            <h3>Модель</h3>
+            <p>Выберите модель в каталоге: поиск, фильтры «бесплатные» и «рекомендованные», провайдер и поддерживаемые эндпоинты у каждой строки.</p>
+            <code class="step-chip">deepseek/deepseek-v4.1-flash-1214-free</code>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">3</span>
+            <h3>Установка</h3>
+            <p>Проверьте режим, папку, ярлык и bypass permissions. Studio создаст файлы профиля, поставит недостающие компоненты и предложит запустить Claude Code.</p>
+            <code class="step-chip">launch-&lt;slug&gt;.cmd</code>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- SCREENSHOTS -->
+    <section class="section" id="shots">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <h2>Как это выглядит</h2>
+          <p>Четыре экрана одного прохода: от ключа до кнопки «Запустить Claude Code».</p>
+        </div>
+
+        <div class="gallery" data-gallery data-reveal>
+          <div class="g-tabs" role="tablist" aria-label="Экраны TokenRouter Studio">
+            <button type="button" role="tab" id="gtab-0" aria-controls="gpanel-0" aria-selected="true" tabindex="0" class="g-tab is-active">
+              <span class="g-tab-n">1</span><span class="g-tab-label">Ключ</span><span class="g-tab-bar" aria-hidden="true"></span>
+            </button>
+            <button type="button" role="tab" id="gtab-1" aria-controls="gpanel-1" aria-selected="false" tabindex="-1" class="g-tab">
+              <span class="g-tab-n">2</span><span class="g-tab-label">Модель</span><span class="g-tab-bar" aria-hidden="true"></span>
+            </button>
+            <button type="button" role="tab" id="gtab-2" aria-controls="gpanel-2" aria-selected="false" tabindex="-1" class="g-tab">
+              <span class="g-tab-n">3</span><span class="g-tab-label">Установка</span><span class="g-tab-bar" aria-hidden="true"></span>
+            </button>
+            <button type="button" role="tab" id="gtab-3" aria-controls="gpanel-3" aria-selected="false" tabindex="-1" class="g-tab">
+              <span class="g-tab-n">4</span><span class="g-tab-label">Готово</span><span class="g-tab-bar" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="g-stage">
+            <div class="g-frame">
+              <div class="g-panel" role="tabpanel" id="gpanel-0" aria-labelledby="gtab-0">
+                <img src="screenshots/tr-01-key.png" width="1180" height="820" alt="Экран приложения TokenRouter Studio: ввод API-ключа TokenRouter с маской ключа и галочкой «Запомнить ключ»" loading="eager" decoding="async">
+              </div>
+              <div class="g-panel" role="tabpanel" id="gpanel-1" aria-labelledby="gtab-1" hidden>
+                <img src="screenshots/tr-02-models.png" width="1180" height="820" alt="Экран выбора модели: каталог TokenRouter с поиском, фильтрами и списком из девяти моделей" loading="lazy" decoding="async">
+              </div>
+              <div class="g-panel" role="tabpanel" id="gpanel-2" aria-labelledby="gtab-2" hidden>
+                <img src="screenshots/tr-03-install.png" width="1180" height="820" alt="Экран установки: выбран режим LiteLLM-прокси, показаны папка профиля и девять создаваемых файлов" loading="lazy" decoding="async">
+              </div>
+              <div class="g-panel" role="tabpanel" id="gpanel-3" aria-labelledby="gtab-3" hidden>
+                <img src="screenshots/tr-04-done.png" width="1180" height="820" alt="Экран готовности: профиль установлен, прокси на 127.0.0.1:4778, кнопки запуска Claude Code и открытия папки" loading="lazy" decoding="async">
+              </div>
+            </div>
+            <div class="g-caption">
+              <p class="g-cap is-active" data-cap="0"><b>Ключ.</b> Маска, необязательное запоминание через <code>safeStorage</code> и кнопка проверки.</p>
+              <p class="g-cap" data-cap="1" hidden><b>Модель.</b> Каталог с поиском и фильтрами; у каждой строки — провайдер и эндпоинты.</p>
+              <p class="g-cap" data-cap="2" hidden><b>Установка.</b> Режим, папка профиля, ярлык, bypass permissions и список создаваемых файлов.</p>
+              <p class="g-cap" data-cap="3" hidden><b>Готово.</b> Профиль установлен: запуск Claude Code, открытие папки или установка ещё одного.</p>
+            </div>
+          </div>
+        </div>
+        <p class="shots-note">На скриншотах — демонстрационные данные: вымышленные ключ, пути и учётная запись.</p>
+      </div>
+    </section>
+
+    <!-- SECURITY -->
+    <section class="section section-alt" id="security">
+      <div class="wrap sec-grid">
+        <div class="sec-intro" data-reveal>
+          <h2>Ключ и данные <span class="grad-text">остаются у вас</span></h2>
+          <p>Studio работает как локальный инструмент: единственный внешний адрес для ключа — <code>api.tokenrouter.com</code>. Модель угроз и результаты аудита — в <a href="https://github.com/DaHoH666/tokenrouter-studio/blob/main/SECURITY.md" rel="noopener">SECURITY.md</a>.</p>
+          <p class="sec-note">Уязвимости принимаются приватно через GitHub Security Advisories.</p>
+        </div>
+        <ul class="sec-list" data-reveal>
+          <li>
+            <h3>Ключ — только в заголовке Authorization</h3>
+            <p>Уходит только на <code>https://api.tokenrouter.com</code>. Не пишется в логи, не попадает в тексты ошибок и не копируется из старых профилей.</p>
+          </li>
+          <li>
+            <h3>Запросы под лимитом</h3>
+            <p><code>redirect: 'error'</code> и <code>credentials: 'omit'</code>; ответ ограничен 5 МБ даже при потоковом чтении, таймаут покрывает тело целиком.</p>
+          </li>
+          <li>
+            <h3>Изолированный рендерер</h3>
+            <p><code>contextIsolation: true</code>, <code>nodeIntegration: false</code>, <code>sandbox: true</code>, строгий CSP с <code>connect-src 'none'</code>, запрет навигации, редиректов, новых окон и <code>webview</code>.</p>
+          </li>
+          <li>
+            <h3>IPC только для своего окна</h3>
+            <p>Каждый канал проверяет главный фрейм и канонический путь <code>index.html</code>; остальные вызовы отклоняются с кодом <code>NOT_ALLOWED</code>. В рендерере нет <code>innerHTML</code>.</p>
+          </li>
+          <li>
+            <h3>Осторожное удаление</h3>
+            <p>Нужно явное подтверждение. Опасные пути — корень диска, домашняя папка, <code>~/.claude</code> — в план не попадают; вспомогательный <code>.ps1</code> создаётся эксклюзивно с правами <code>0600</code>.</p>
+          </li>
+          <li>
+            <h3>Ссылки — только в системный браузер</h3>
+            <p>Внешние адреса открываются лишь для <code>tokenrouter.com</code> и <code>www.tokenrouter.com</code>. Лаунчер запускается через <code>shell.openPath</code> без <code>cmd.exe</code> с пользовательскими аргументами.</p>
+          </li>
+        </ul>
+      </div>
+      <div class="wrap">
+        <p class="sec-callout" data-reveal><b>Помните:</b> ключ в <code>settings.*.json</code> и <code>env</code> профиля хранится в открытом виде — так его читает Claude Code. Не передавайте папку профиля третьим лицам.</p>
+      </div>
+    </section>
+
+    <!-- DOWNLOAD -->
+    <section class="section" id="download">
+      <div class="wrap">
+        <div class="download-panel" data-reveal>
+          <div class="dl-main">
+            <img class="dl-logo" src="assets/logo-512.png" width="88" height="88" alt="">
+            <h2>TokenRouter Studio 1.0.0</h2>
+            <div class="dl-tags">
+              <span class="tag">Windows 10/11 x64</span>
+              <span class="tag">portable EXE</span>
+              <span class="tag">106 МБ</span>
+              <span class="tag">MIT</span>
+            </div>
+            <p>Один файл: распаковывается во временную папку при запуске. Установка не требуется.</p>
+            <div class="cta-row">
+              <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe" download>
+                <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+                <span>Скачать TokenRouter-Studio-1.0.0-win-x64.exe</span>
+              </a>
+              <a class="btn btn-ghost btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases" rel="noopener">Релизы на GitHub</a>
+            </div>
+          </div>
+          <div class="dl-side">
+            <div class="sha-head">
+              <span>SHA-256</span>
+              <button type="button" class="copy-btn" id="copy-sha" data-copy="588ADD0F4CE349E0346D78A8BEA2828A34AC262AD1AE5A134181275F5AA9BF90">Скопировать</button>
+            </div>
+            <code class="sha-code">588ADD0F4CE349E0346D78A8BEA2828A34AC262AD1AE5A134181275F5AA9BF90</code>
+            <p class="sha-hint">Сверьте хеш после скачивания:</p>
+            <pre class="sha-cmd"><code>Get-FileHash .\TokenRouter-Studio-1.0.0-win-x64.exe -Algorithm SHA256</code></pre>
+            <p class="dl-warn">Сборка не подписана сертификатом кода, поэтому SmartScreen может предупредить о неизвестном издателе. Сначала сверьте SHA-256.</p>
+          </div>
+        </div>
+
+        <a class="cross-card" href="https://dahoh666.github.io/claude-backup/" data-reveal>
+          <img src="assets/logo-cb.svg" width="52" height="52" alt="" loading="lazy">
+          <span class="cross-text">
+            <small>Другой инструмент для Claude Code</small>
+            <b>Claude Backup</b>
+            <span>Сохраняет скиллы, плагины, маркетплейсы и MCP-серверы в один JSON-файл и переносит их на другой компьютер.</span>
+          </span>
+          <span class="cross-arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m0 0-5.5-5.5M19 12l-5.5 5.5"/></svg>
+          </span>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-grid">
+      <div class="foot-brand">
+        <img src="assets/logo.svg" width="30" height="30" alt="">
+        <div>
+          <b>TokenRouter Studio</b>
+          <span>MIT © 2026 DaHoH666</span>
+        </div>
+      </div>
+      <nav class="foot-links" aria-label="Ссылки репозитория">
+        <a href="https://github.com/DaHoH666/tokenrouter-studio" rel="noopener">GitHub</a>
+        <a href="https://github.com/DaHoH666/tokenrouter-studio/releases" rel="noopener">Релизы</a>
+        <a href="https://github.com/DaHoH666/tokenrouter-studio/issues" rel="noopener">Issues</a>
+        <a href="https://github.com/DaHoH666/tokenrouter-studio/blob/main/SECURITY.md" rel="noopener">Безопасность</a>
+        <a href="https://github.com/DaHoH666/tokenrouter-studio/blob/main/CHANGELOG.md" rel="noopener">Changelog</a>
+        <a href="https://github.com/DaHoH666/tokenrouter-studio/blob/main/LICENSE" rel="noopener">Лицензия</a>
+      </nav>
+    </div>
+    <div class="wrap foot-legal">
+      <p>Проект не связан с TokenRouter, Anthropic и DeepSeek. Claude и Claude Code — продукты Anthropic; названия моделей и сервисов принадлежат их владельцам.</p>
+    </div>
+  </footer>
+</body>
+</html>

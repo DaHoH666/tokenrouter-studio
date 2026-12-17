@@ -1,17 +1,63 @@
 <p align="center">
-  <img src="assets/logo-512.png" width="128" height="128" alt="Логотип TokenRouter Studio">
+  <img src="assets/logo-animated.svg" width="132" height="132" alt="Логотип TokenRouter Studio">
 </p>
 
-# TokenRouter Studio
+<h1 align="center">TokenRouter Studio</h1>
+
+<p align="center">Модели TokenRouter в Claude Code — за три шага, с проверкой ключа, каталогом моделей и локальным LiteLLM-прокси.</p>
+
+<p align="center">
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DaHoH666/tokenrouter-studio/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white" alt="CI"></a>
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/DaHoH666/tokenrouter-studio/codeql.yml?branch=main&style=flat-square&label=CodeQL&logo=github&logoColor=white" alt="CodeQL"></a>
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/latest"><img src="https://img.shields.io/github/v/release/DaHoH666/tokenrouter-studio?style=flat-square&label=release&color=6d8bff" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/DaHoH666/tokenrouter-studio?style=flat-square&label=license&color=4ade9c" alt="Лицензия MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/node-22%20%7C%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22 | 24">
+</p>
+
+<p align="center">
+  <a href="https://dahoh666.github.io/tokenrouter-studio/"><img src="https://img.shields.io/badge/%D1%81%D0%B0%D0%B9%D1%82-%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D0%B0-6d8bff?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Сайт проекта"></a>
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe"><img src="https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-EXE%20%D0%B4%D0%BB%D1%8F%20Windows-6d8bff?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать EXE для Windows"></a>
+</p>
+
+<p align="center">
+  <a href="https://dahoh666.github.io/tokenrouter-studio/">
+    <img src="docs/screenshots/tr-01-key.png" width="880" alt="TokenRouter Studio: первый экран с полем API-ключа и переключателем новогоднего оформления">
+  </a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/flow-tr.svg" width="960" alt="Как работает TokenRouter Studio: ключ TokenRouter, каталог моделей, профиль и прокси, Claude Code">
+</p>
 
 Десктопное приложение для Windows (один portable EXE), которое устанавливает модели TokenRouter (включая `deepseek/deepseek-v4.1-flash-1214-free`) в Claude Code: проверяет API-ключ, показывает каталог моделей TokenRouter и создаёт готовый профиль с лаунчерами.
 
-- **Разработчик:** DaHoH666
 - **Платформа:** Windows 10/11 x64 (основная); генераторы профиля и клиент API не зависят от Electron и тестируются на Node.js
 - **Стек:** Electron 45, ванильный JavaScript без бандлера, встроенные модули Node.js, `node --test`
 - **Лицензия:** [MIT](LICENSE)
+- **Сайт проекта:** [dahoh666.github.io/tokenrouter-studio](https://dahoh666.github.io/tokenrouter-studio/) — интерактивная схема, галерея экранов и загрузка
 
 > Проект не связан с TokenRouter, Anthropic и DeepSeek. Claude и Claude Code — продукты Anthropic; названия моделей и сервисов принадлежат их владельцам.
+
+## Скачать
+
+| Платформа | Файл | Размер | SHA-256 |
+| --- | --- | --- | --- |
+| Windows 10/11 x64 | [`TokenRouter-Studio-1.0.0-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe) | ≈ 106 МБ | `588ADD0F4CE349E0346D78A8BEA2828A34AC262AD1AE5A134181275F5AA9BF90` |
+
+Проверить файл после скачивания:
+
+```powershell
+Get-FileHash .\TokenRouter-Studio-1.0.0-win-x64.exe -Algorithm SHA256
+```
+
+## Скриншоты
+
+| Ключ и проверка доступа | Каталог моделей TokenRouter |
+| --- | --- |
+| ![Первый экран: поле API-ключа и переключатель новогоднего оформления](docs/screenshots/tr-01-key.png) | ![Каталог моделей с поиском, фильтрами и счётчиками «Бесплатные» и «Рекомендованные»](docs/screenshots/tr-02-models.png) |
+| **Установка профиля** | **Готовый профиль** |
+| ![Выбор модели, режима подключения, папки профиля и установка компонентов](docs/screenshots/tr-03-install.png) | ![Экран готовности с моделью deepseek/deepseek-v4.1-flash-1214-free и локальным адресом LiteLLM-прокси](docs/screenshots/tr-04-done.png) |
 
 ## Возможности
 
@@ -80,6 +126,8 @@ npm test
 - `liquid-glass.test.js` — эффект Liquid Glass и `prefers-reduced-motion`;
 - `branding.test.js` — логотип, PNG/ICO, иконка окна и сборки.
 
+CI (`.github/workflows/ci.yml`) запускает тесты на Windows с Node 22 и 24; CodeQL (`.github/workflows/codeql.yml`) проверяет JavaScript/TypeScript расширенным набором правил; Dependabot (`.github/dependabot.yml`) раз в неделю проверяет обновления npm-зависимостей и GitHub Actions.
+
 ## Как пользоваться
 
 1. Вставьте API-ключ TokenRouter (раздел API Keys в кабинете `tokenrouter.com`) и нажмите «Проверить ключ».
@@ -144,8 +192,11 @@ npm test
 ## Структура проекта
 
 ```
-assets/            SVG-мастер логотипа и PNG 512 px
+assets/            SVG-мастер логотипа, анимированный логотип и PNG 512 px
 build/             иконки приложения (ICO/PNG) для интерфейса и electron-builder
+docs/              сайт проекта для GitHub Pages: index.html, styles.css, main.js, 404.html
+  assets/          логотипы, шрифты, OG-обложка и анимированная схема работы
+  screenshots/     скриншоты интерфейса для сайта и README
 resources/         cache_optimizer.py для proxy-режима
 scripts/           render-icons.js — растеризация логотипа в PNG/ICO
 src/main/          главный процесс Electron
@@ -161,7 +212,7 @@ src/renderer/      интерфейс: index.html, styles.css, app.js
   liquid-glass.js  эффект Liquid Glass
   assets/          логотип и иконка для интерфейса
 test/              модульные тесты (node --test)
-.github/           CI и шаблоны issue/PR
+.github/           CI, CodeQL, Dependabot и шаблоны issue/PR
 ```
 
 `tokenrouter.js`, `installer.js`, `uninstaller.js`, `deps.js`, `greeting.js` и `keyStore.js` не импортируют `electron` и тестируются обычным Node.js.

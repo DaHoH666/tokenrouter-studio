@@ -2,6 +2,16 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Добавлено
+
+- Сайт проекта для GitHub Pages в `docs/` (без сборки, публикуется из `main` → `/docs`): стеклянная стартовая страница с интерактивной схемой маршрутизации, разделами возможностей и установки, галереей экранов, блоком загрузки с SHA-256 и страницей 404.
+- Анимированный логотип `assets/logo-animated.svg` (импульсы, бегущие по строкам пакеты) и анимированная схема работы `docs/assets/flow-tr.svg`; обе анимации отключаются при `prefers-reduced-motion`.
+- README с бейджами CI/CodeQL/релиза/лицензии, скриншотами, кнопками «Сайт проекта» и «Скачать EXE», таблицей контрольной суммы.
+- Статический анализ безопасности CodeQL (`.github/workflows/codeql.yml`, JavaScript/TypeScript, `security-extended`, push/PR, еженедельно по расписанию).
+- Dependabot (`.github/dependabot.yml`): еженедельные сгруппированные обновления npm-зависимостей и GitHub Actions.
+
 ## [1.0.0] — 2026-12-17
 
 Первый публичный релиз.

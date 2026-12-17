@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="cb-title cb-desc">
+  <title id="cb-title">Claude Backup</title>
+  <desc id="cb-desc">Круговая стрелка восстановления вокруг синей точки-снимка на тёмной стеклянной плитке</desc>
+  <defs>
+    <linearGradient id="cb-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2448"/>
+      <stop offset="0.55" stop-color="#0f1428"/>
+      <stop offset="1" stop-color="#080a12"/>
+    </linearGradient>
+    <linearGradient id="cb-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="cb-accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a8baff"/>
+      <stop offset="0.5" stop-color="#7d97ff"/>
+      <stop offset="1" stop-color="#5573f0"/>
+    </linearGradient>
+    <radialGradient id="cb-dot" cx="0.36" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="cb-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#cb-bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#cb-sheen)"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="none" stroke="#6d8bff" stroke-opacity="0.4" stroke-width="8"/>
+  <circle cx="256" cy="256" r="70" fill="#6d8bff" opacity="0.55" filter="url(#cb-glow)"/>
+  <circle cx="256" cy="256" r="56" fill="url(#cb-accent)"/>
+  <circle cx="256" cy="256" r="56" fill="url(#cb-dot)"/>
+  <path d="M315 153.8 A118 118 0 1 1 197 153.8" fill="none" stroke="#f3f5f9" stroke-width="46" stroke-linecap="round"/>
+  <polygon points="240.3,128.8 217,188.4 177,119.2" fill="#f3f5f9" stroke="#f3f5f9" stroke-width="8" stroke-linejoin="round"/>
+</svg>
