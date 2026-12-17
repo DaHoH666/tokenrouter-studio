@@ -11,6 +11,7 @@ app.on('window-all-closed', () => {});
 
 const ROOT = path.join(__dirname, '..');
 const SOURCE_SVG = path.join(ROOT, 'assets', 'logo.svg');
+const ANIMATED_SVG = path.join(ROOT, 'assets', 'logo-animated.svg');
 const TMP_PAGE = path.join(ROOT, 'scripts', '.render-page.tmp.html');
 const SIZES = [16, 24, 32, 48, 64, 128, 256, 512];
 const MASTER_SIZE = 512;
@@ -106,6 +107,8 @@ app.whenReady().then(async () => {
   fs.mkdirSync(path.join(ROOT, 'src', 'renderer', 'assets'), { recursive: true });
   fs.mkdirSync(path.join(ROOT, 'build'), { recursive: true });
   fs.copyFileSync(SOURCE_SVG, path.join(ROOT, 'src', 'renderer', 'assets', 'logo.svg'));
+  // Анимированный логотип для шапки интерфейса не растеризуется: он копируется как есть.
+  fs.copyFileSync(ANIMATED_SVG, path.join(ROOT, 'src', 'renderer', 'assets', 'logo-animated.svg'));
   fs.writeFileSync(path.join(ROOT, 'src', 'renderer', 'assets', 'icon.png'), pngOf(256));
   fs.writeFileSync(path.join(ROOT, 'build', 'icon.png'), pngOf(256));
   fs.writeFileSync(path.join(ROOT, 'build', 'icon.ico'), ico);

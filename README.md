@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://dahoh666.github.io/tokenrouter-studio/"><img src="https://img.shields.io/badge/%D1%81%D0%B0%D0%B9%D1%82-%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D0%B0-6d8bff?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Сайт проекта"></a>
-  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe"><img src="https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-EXE%20%D0%B4%D0%BB%D1%8F%20Windows-6d8bff?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать EXE для Windows"></a>
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.1.0/TokenRouter-Studio-1.1.0-win-x64.exe"><img src="https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-EXE%20%D0%B4%D0%BB%D1%8F%20Windows-6d8bff?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать EXE для Windows"></a>
 </p>
 
 <p align="center">
@@ -43,12 +43,12 @@
 
 | Платформа | Файл | Размер | SHA-256 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | [`TokenRouter-Studio-1.0.0-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.0.0/TokenRouter-Studio-1.0.0-win-x64.exe) | ≈ 106 МБ | `588ADD0F4CE349E0346D78A8BEA2828A34AC262AD1AE5A134181275F5AA9BF90` |
+| Windows 10/11 x64 | [`TokenRouter-Studio-1.1.0-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.1.0/TokenRouter-Studio-1.1.0-win-x64.exe) | ≈ 106 МБ | `7F93C2318C5D84A84C090456922C9B4178FED06EE4094F61B0E1B9542F066683` |
 
 Проверить файл после скачивания:
 
 ```powershell
-Get-FileHash .\TokenRouter-Studio-1.0.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\TokenRouter-Studio-1.1.0-win-x64.exe -Algorithm SHA256
 ```
 
 ## Скриншоты
@@ -100,7 +100,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 npm run dist
 ```
 
-Готовый файл: `dist\TokenRouter-Studio-1.0.0-win-x64.exe` — единственный артефакт: портативный однофайловый EXE для Windows x64 (NSIS-установщик не собирается). При первом запуске EXE распаковывает приложение во временную папку и запускает его. Сборка не подписана сертификатом кода (`signExecutable: false`), поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель». В свойствах EXE указан автор/издатель `DaHoH666`.
+Готовый файл: `dist\TokenRouter-Studio-1.1.0-win-x64.exe` — единственный артефакт: портативный однофайловый EXE для Windows x64 (NSIS-установщик не собирается). При первом запуске EXE распаковывает приложение во временную папку и запускает его. Сборка не подписана сертификатом кода (`signExecutable: false`), поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель». В свойствах EXE указан автор/издатель `DaHoH666`.
 
 Перерисовать иконки из `assets/logo.svg`:
 
@@ -108,7 +108,7 @@ npm run dist
 npm run icon
 ```
 
-Скрипт (`electron scripts/render-icons.js`) обновляет `src/renderer/assets/logo.svg`, `src/renderer/assets/icon.png`, `build/icon.png`, `build/icon.ico` (16–256 px) и `assets/logo-512.png`.
+Скрипт (`electron scripts/render-icons.js`) обновляет `src/renderer/assets/logo.svg` и `src/renderer/assets/icon.png`, копирует анимированный `src/renderer/assets/logo-animated.svg`, а также пишет `build/icon.png`, `build/icon.ico` (16–256 px) и `assets/logo-512.png`.
 
 ## Тесты
 
@@ -210,7 +210,7 @@ src/main/          главный процесс Electron
 src/renderer/      интерфейс: index.html, styles.css, app.js
   greeting.js      приветствие новогоднего режима по дате
   liquid-glass.js  эффект Liquid Glass
-  assets/          логотип и иконка для интерфейса
+  assets/          логотип, анимированный логотип и иконка для интерфейса
 test/              модульные тесты (node --test)
 .github/           CI, CodeQL, Dependabot и шаблоны issue/PR
 ```

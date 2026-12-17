@@ -34,9 +34,22 @@ test('branding: логотип и иконки присутствуют и ва�
   assert.ok(sizes.includes(16) && sizes.includes(32) && sizes.includes(256), 'размеры 16/32/256 в ICO');
 });
 
-test('branding: логотип встроен в шапку интерфейса', () => {
+test('branding: анимированный логотип встроен в шапку интерфейса', () => {
   const html = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'index.html'), 'utf8');
-  assert.match(html, /<span class="brand-mark"[^>]*>\s*<img src="assets\/logo\.svg"/);
+  assert.match(html, /<span class="brand-mark"[^>]*>\s*<img src="assets\/logo-animated\.svg"[^>]*width="40" height="40"/);
+});
+
+test('branding: анимированный логотип перенесён в интерфейс и совпадает с assets/logo-animated.svg', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'assets', 'logo-animated.svg'), 'utf8');
+  const renderer = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'assets', 'logo-animated.svg'), 'utf8');
+  assert.equal(renderer, source, 'копия в рендерере должна совпадать с мастер-файлом');
+  assert.match(renderer, /<svg[^>]*viewBox="0 0 512 512"/);
+  assert.match(renderer, /@keyframes\s+[\w-]+\s*\{/);
+  assert.match(renderer, /animation\s*:/);
+  assert.match(renderer, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  const script = fs.readFileSync(path.join(ROOT, 'scripts', 'render-icons.js'), 'utf8');
+  assert.match(script, /logo-animated\.svg/);
+  assert.match(script, /renderer', 'assets', 'logo-animated\.svg'/);
 });
 
 test('branding: package.json и окно используют иконку приложения', () => {
