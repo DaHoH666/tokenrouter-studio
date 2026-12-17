@@ -9,7 +9,7 @@
 ```powershell
 npm install
 npm start      # запуск приложения
-npm test       # модульные тесты (node --test test/)
+npm test       # модульные тесты (node --test)
 ```
 
 Если бинарник Electron не скачался: `node node_modules\electron\install.js`.

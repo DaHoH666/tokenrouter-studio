@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/",
+    "test": "node --test",
     "icon": "electron scripts/render-icons.js",
     "dist": "electron-builder --win",
     "pack": "electron-builder --win --dir"
