@@ -65,14 +65,14 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <div class="hero-badges" data-reveal>
-            <span class="tag tag-ver">v1.1.0</span>
+            <span class="tag tag-ver">v1.2.0</span>
             <span class="tag">Windows 10/11 x64</span>
             <span class="tag">MIT</span>
           </div>
           <h1 data-reveal style="--d:60ms">Один ключ.<br><span class="grad-text">Любая модель</span><br>в Claude&nbsp;Code.</h1>
           <p class="lead" data-reveal style="--d:120ms">TokenRouter Studio проверяет API-ключ, показывает каталог моделей TokenRouter и собирает готовый профиль Claude&nbsp;Code: лаунчеры, локальный LiteLLM-прокси и автоустановку компонентов.</p>
           <div class="cta-row" data-reveal style="--d:180ms">
-            <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.1.0/TokenRouter-Studio-1.1.0-win-x64.exe" download>
+            <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe" download>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
               <span>Скачать для Windows</span>
               <span class="btn-meta">106 МБ</span>
@@ -179,7 +179,7 @@
           <div><dt>3 шага</dt><dd>от ключа до готового профиля</dd></div>
           <div><dt>4100–4899</dt><dd>постоянный локальный порт у каждого профиля</dd></div>
           <div><dt>9 файлов</dt><dd>в папке профиля в режиме LiteLLM-прокси</dd></div>
-          <div><dt>90 тестов</dt><dd>node --test в CI на Windows, Node 22 и 24</dd></div>
+          <div><dt>157 тестов</dt><dd>node --test в CI на Windows, Node 22 и 24</dd></div>
         </dl>
       </div>
     </section>
@@ -298,6 +298,36 @@
               <span class="ny-flake" style="--x:94%;--s:13px;--t:3.9s;--dl:.2s">❄</span>
             </div>
           </article>
+
+          <article class="panel p-profiles" data-tilt data-reveal>
+            <h3>Мои профили</h3>
+            <p>Экран со всеми установленными профилями: модель, режим, порт, папка и ярлык. Отсюда можно запустить Claude Code, открыть папку, обновить API-ключ, пересобрать профиль с другой моделью или удалить его.</p>
+            <ul class="ticks">
+              <li>Запуск только профилей из реестра установок</li>
+              <li>Смена ключа или модели без переустановки</li>
+              <li>Статистика кэша DeepSeek: вызовы и hit rate</li>
+            </ul>
+          </article>
+
+          <article class="panel p-monitor" data-tilt data-reveal style="--d:80ms">
+            <h3>Прокси под контролем</h3>
+            <p>Статус локального LiteLLM-прокси каждого профиля, запуск, остановка и перезапуск, последние строки <code>proxy.log</code> и диагностика занятого порта.</p>
+            <ul class="ticks">
+              <li>Проверка <code>/health/liveliness</code> и <code>/v1/models</code> только на <code>127.0.0.1</code></li>
+              <li>Останавливаются только процессы этого профиля</li>
+              <li>Кнопка «Проверить модель»: минимальный запрос, ответ и задержка</li>
+            </ul>
+          </article>
+
+          <article class="panel p-about" data-tilt data-reveal style="--d:160ms">
+            <h3>Диагностика и обновления</h3>
+            <p>Проверка Claude Code, uv и целостности LiteLLM с кнопкой «Проверить и починить» доступна с любого экрана. «О программе» проверяет новую версию на GitHub только по нажатию.</p>
+            <ul class="ticks">
+              <li>Ссылки на релиз, репозиторий и Issues</li>
+              <li>Автозагрузка обновлений не выполняется</li>
+              <li>«Скопировать диагностику для багрепорта» — без ключей и MCP</li>
+            </ul>
+          </article>
         </div>
       </div>
     </section>
@@ -414,7 +444,7 @@
           </li>
           <li>
             <h3>Ссылки — только в системный браузер</h3>
-            <p>Внешние адреса открываются лишь для <code>tokenrouter.com</code> и <code>www.tokenrouter.com</code>. Лаунчер запускается через <code>shell.openPath</code> без <code>cmd.exe</code> с пользовательскими аргументами.</p>
+            <p>Внешние адреса открываются лишь для <code>tokenrouter.com</code>, <code>www.tokenrouter.com</code> и страниц <code>github.com/DaHoH666/tokenrouter-studio</code> (релиз, репозиторий, Issues). Лаунчер запускается через <code>shell.openPath</code> без <code>cmd.exe</code> с пользовательскими аргументами.</p>
           </li>
         </ul>
       </div>
@@ -429,7 +459,7 @@
         <div class="download-panel" data-reveal>
           <div class="dl-main">
             <img class="dl-logo" src="assets/logo-512.png" width="88" height="88" alt="">
-            <h2>TokenRouter Studio 1.1.0</h2>
+            <h2>TokenRouter Studio 1.2.0</h2>
             <div class="dl-tags">
               <span class="tag">Windows 10/11 x64</span>
               <span class="tag">portable EXE</span>
@@ -438,9 +468,9 @@
             </div>
             <p>Один файл: распаковывается во временную папку при запуске. Установка не требуется.</p>
             <div class="cta-row">
-              <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.1.0/TokenRouter-Studio-1.1.0-win-x64.exe" download>
+              <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe" download>
                 <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
-                <span>Скачать TokenRouter-Studio-1.1.0-win-x64.exe</span>
+                <span>Скачать TokenRouter-Studio-1.2.0-win-x64.exe</span>
               </a>
               <a class="btn btn-ghost btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases" rel="noopener">Релизы на GitHub</a>
             </div>
@@ -448,11 +478,11 @@
           <div class="dl-side">
             <div class="sha-head">
               <span>SHA-256</span>
-              <button type="button" class="copy-btn" id="copy-sha" data-copy="7F93C2318C5D84A84C090456922C9B4178FED06EE4094F61B0E1B9542F066683">Скопировать</button>
+              <button type="button" class="copy-btn" id="copy-sha" data-copy="29AF2938E3D3A59441940A0A8FE10B76A9F2ADA610DC2A42770AE0AFB8140F6E">Скопировать</button>
             </div>
-            <code class="sha-code">7F93C2318C5D84A84C090456922C9B4178FED06EE4094F61B0E1B9542F066683</code>
+            <code class="sha-code">29AF2938E3D3A59441940A0A8FE10B76A9F2ADA610DC2A42770AE0AFB8140F6E</code>
             <p class="sha-hint">Сверьте хеш после скачивания:</p>
-            <pre class="sha-cmd"><code>Get-FileHash .\TokenRouter-Studio-1.1.0-win-x64.exe -Algorithm SHA256</code></pre>
+            <pre class="sha-cmd"><code>Get-FileHash .\TokenRouter-Studio-1.2.0-win-x64.exe -Algorithm SHA256</code></pre>
             <p class="dl-warn">Сборка не подписана сертификатом кода, поэтому SmartScreen может предупредить о неизвестном издателе. Сначала сверьте SHA-256.</p>
           </div>
         </div>

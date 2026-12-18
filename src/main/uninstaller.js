@@ -59,6 +59,15 @@ function isSafeRemovalTarget(target, options = {}) {
   return true;
 }
 
+function sanitizeEntryMeta(entry) {
+  const mode = entry && (entry.mode === 'direct' || entry.mode === 'proxy') ? entry.mode : '';
+  const port =
+    entry && Number.isInteger(entry.port) && entry.port >= 1024 && entry.port <= 65535 ? entry.port : 0;
+  const slug =
+    entry && typeof entry.slug === 'string' && /^[a-z0-9-]{1,48}$/.test(entry.slug) ? entry.slug : '';
+  return { mode, port, slug };
+}
+
 function sanitizeRegistry(raw) {
   const result = { version: REGISTRY_VERSION, installs: [] };
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.installs)) return result;
@@ -70,6 +79,7 @@ function sanitizeRegistry(raw) {
       launchPath: typeof entry.launchPath === 'string' ? entry.launchPath : '',
       modelId: typeof entry.modelId === 'string' ? entry.modelId : '',
       shortcutPath: typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '',
+      ...sanitizeEntryMeta(entry),
     });
   }
   return result;
@@ -110,7 +120,24 @@ function createInstallRegistry({ userDataDir }) {
         launchPath: typeof entry.launchPath === 'string' ? entry.launchPath : '',
         modelId: typeof entry.modelId === 'string' ? entry.modelId : '',
         shortcutPath: typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '',
+        ...sanitizeEntryMeta(entry),
       });
+      save({ version: REGISTRY_VERSION, installs });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function removeInstall(dir) {
+    if (typeof dir !== 'string' || dir.trim() === '') return false;
+    try {
+      const data = load();
+      const key = normCase(path.resolve(dir), process.platform);
+      const installs = data.installs.filter(
+        (item) => normCase(path.resolve(item.dir), process.platform) !== key,
+      );
+      if (installs.length === data.installs.length) return false;
       save({ version: REGISTRY_VERSION, installs });
       return true;
     } catch {
@@ -122,7 +149,126 @@ function createInstallRegistry({ userDataDir }) {
     return load().installs;
   }
 
-  return { file, load, addInstall, listInstalls };
+  return { file, load, addInstall, removeInstall, listInstalls };
+}
+
+function findInstall(installs, dir, platform = process.platform) {
+  if (!Array.isArray(installs) || typeof dir !== 'string' || !dir.trim()) return null;
+  let key;
+  try {
+    key = normCase(path.resolve(dir), platform);
+  } catch {
+    return null;
+  }
+  for (const entry of installs) {
+    if (!entry || typeof entry.dir !== 'string' || !entry.dir.trim()) continue;
+    try {
+      if (normCase(path.resolve(entry.dir), platform) === key) return entry;
+    } catch {
+      /* ignore malformed entry */
+    }
+  }
+  return null;
+}
+
+/**
+ * План удаления одного профиля (B1): только его папка и его ярлык на рабочем
+ * столе. Папка проверяется теми же правилами безопасности, что и при полном
+ * удалении; ярлык удаляется, только если он лежит на рабочем столе и несёт
+ * маркер TokenRouter Studio.
+ */
+function collectProfileRemovalPlan(entry, options = {}) {
+  const {
+    homeDir = '',
+    platform = process.platform,
+    userDataDir = '',
+    defaultDataDir = '',
+    desktopDir = '',
+    readShortcut,
+    exists = fs.existsSync,
+  } = options;
+  const empty = {
+    allowed: false,
+    reason: '',
+    dir: '',
+    dirPath: '',
+    dirExists: false,
+    shortcut: '',
+    shortcutPath: '',
+    shortcutExists: false,
+    nothingToDelete: false,
+  };
+  if (!entry || typeof entry !== 'object' || typeof entry.dir !== 'string' || !entry.dir.trim()) {
+    return { ...empty, reason: 'INVALID_PROFILE' };
+  }
+  if (hasControlChars(entry.dir)) return { ...empty, reason: 'UNSAFE_PATH' };
+  const dirPath = path.resolve(entry.dir);
+  const protectedPaths = [];
+  if (userDataDir) protectedPaths.push(path.dirname(path.resolve(userDataDir)));
+  if (defaultDataDir) protectedPaths.push(path.resolve(defaultDataDir));
+  const forbiddenSubtrees = [];
+  if (homeDir) {
+    const home = path.resolve(homeDir);
+    forbiddenSubtrees.push(path.join(home, '.claude'), path.join(home, '.local'));
+  }
+  const notInForbidden = (candidate) =>
+    forbiddenSubtrees.every((subtree) => !isSameOrInside(subtree, candidate, platform));
+  const safeExists = (target) => {
+    try {
+      return Boolean(exists(target));
+    } catch {
+      return false;
+    }
+  };
+  if (
+    !notInForbidden(dirPath) ||
+    !isSafeRemovalTarget(dirPath, { homeDir, platform, protectedPaths })
+  ) {
+    return { ...empty, dirPath, reason: 'UNSAFE_PATH' };
+  }
+  const dirExists = safeExists(dirPath);
+
+  const shortcutPath = typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '';
+  let shortcutExists = safeExists(shortcutPath);
+  let shortcut = '';
+  let shortcutSafe = false;
+  if (
+    platform === 'win32' &&
+    shortcutPath &&
+    /\.lnk$/i.test(shortcutPath) &&
+    !hasControlChars(shortcutPath) &&
+    desktopDir
+  ) {
+    const lnkResolved = path.resolve(shortcutPath);
+    shortcutSafe = isSameOrInside(desktopDir, lnkResolved, platform);
+    // The shortcut must be a direct child of the desktop folder.
+    if (shortcutSafe) {
+      shortcutSafe = normCase(path.dirname(lnkResolved), platform) === normCase(path.resolve(desktopDir), platform);
+    }
+    if (shortcutSafe && shortcutExists && typeof readShortcut === 'function') {
+      let tracked = null;
+      try {
+        tracked = readShortcut(lnkResolved);
+      } catch {
+        tracked = null;
+      }
+      if (tracked && typeof tracked.description === 'string' && tracked.description.includes(SHORTCUT_MARKER)) {
+        shortcut = lnkResolved;
+      }
+    }
+  }
+  const nothingToDelete = !dirExists && !shortcut;
+  return {
+    allowed: true,
+    reason: '',
+    dir: dirExists ? dirPath : '',
+    dirPath,
+    dirExists,
+    shortcut,
+    shortcutPath,
+    shortcutExists,
+    nothingToDelete,
+  };
 }
 
 /**
@@ -726,7 +872,11 @@ module.exports = {
   UV_PYTHON_PATTERN,
   isSameOrInside,
   isSafeRemovalTarget,
+  sanitizeEntryMeta,
+  sanitizeRegistry,
   createInstallRegistry,
+  findInstall,
+  collectProfileRemovalPlan,
   parseLaunchDirFromShortcut,
   findManagedShortcuts,
   collectToolPaths,

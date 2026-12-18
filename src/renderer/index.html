@@ -47,6 +47,28 @@
         </li>
       </ol>
 
+      <nav class="rail-nav" aria-label="Разделы приложения">
+        <button type="button" class="rail-link" id="nav-profiles" data-nav="profiles">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path>
+          </svg>
+          <span>Мои профили</span>
+        </button>
+        <button type="button" class="rail-link" id="nav-components" data-nav="components">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 6.5a4 4 0 0 0-5.2 5.2L4 17l3 3 5.3-5.3a4 4 0 0 0 5.2-5.2l-2.4 2.4-2.5-.5-.5-2.5z"></path>
+          </svg>
+          <span>Компоненты</span>
+        </button>
+        <button type="button" class="rail-link" id="nav-about" data-nav="about">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5"></circle>
+            <path d="M12 11v5M12 7.6v.2"></path>
+          </svg>
+          <span>О программе</span>
+        </button>
+      </nav>
+
       <div class="rail-footer">
         <div class="rail-note">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -142,7 +164,11 @@
         </form>
         <div class="app-foot">
           <p class="app-credit">TokenRouter Studio · Разработчик <strong>DaHoH666</strong></p>
-          <button type="button" class="link-btn link-danger" id="uninstall-open">Удалить программу и данные</button>
+          <div class="app-foot-actions">
+            <button type="button" class="link-btn" id="foot-profiles">Мои профили</button>
+            <button type="button" class="link-btn" id="foot-about">О программе</button>
+            <button type="button" class="link-btn link-danger" id="uninstall-open">Удалить программу и данные</button>
+          </div>
         </div>
       </section>
 
@@ -382,6 +408,109 @@
         </div>
         <p class="fine-print" id="done-note">В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.</p>
       </section>
+
+      <!-- Мои профили -->
+      <section class="screen" data-screen="profiles" aria-labelledby="profiles-title" hidden>
+        <div class="screen-head">
+          <div>
+            <p class="eyebrow">Профили</p>
+            <h1 id="profiles-title" tabindex="-1">Мои профили</h1>
+            <p class="lead">Установленные профили Claude Code на этом компьютере: запуск, ярлыки, прокси LiteLLM, обновление ключа и пересборка с другой моделью.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="profiles-refresh">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5"></path>
+              <path d="M4 4v4.5h4.5"></path>
+              <path d="M4 13a8 8 0 0 0 14.3 4.3L20 15.5"></path>
+              <path d="M20 20v-4.5h-4.5"></path>
+            </svg>
+            <span class="btn-label">Обновить список</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="notice notice-error" id="profiles-error" role="alert" hidden>
+          <p id="profiles-error-text"></p>
+        </div>
+
+        <p class="state-text tone-ok" id="profiles-flash" role="status" hidden></p>
+
+        <p class="cache-summary" id="cache-summary" hidden></p>
+
+        <div class="profile-list" id="profile-list"></div>
+
+        <div class="empty-state" id="profiles-empty" hidden>
+          <p class="empty-title">Профилей пока нет</p>
+          <p class="empty-text">Установите первый профиль — он появится здесь вместе с кнопками запуска, обновления ключа и управления прокси.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="profiles-new">Установить новую модель</button>
+        </div>
+
+        <p class="fine-print" id="profiles-root"></p>
+      </section>
+
+      <!-- О программе -->
+      <section class="screen" data-screen="about" aria-labelledby="about-title" hidden>
+        <p class="eyebrow">Справка</p>
+        <div class="screen-head">
+          <div>
+            <h1 id="about-title" tabindex="-1">О программе</h1>
+            <p class="lead">TokenRouter Studio — установщик профилей Claude Code для моделей TokenRouter и локального LiteLLM-прокси.</p>
+          </div>
+        </div>
+
+        <div class="panel about-panel">
+          <dl class="summary-list">
+            <div class="summary-row">
+              <dt>Версия</dt>
+              <dd id="about-version">—</dd>
+            </div>
+            <div class="summary-row">
+              <dt>Разработчик</dt>
+              <dd id="about-developer">DaHoH666</dd>
+            </div>
+            <div class="summary-row">
+              <dt>Electron / Chromium / Node</dt>
+              <dd id="about-runtime">—</dd>
+            </div>
+            <div class="summary-row">
+              <dt>Система</dt>
+              <dd id="about-system">—</dd>
+            </div>
+          </dl>
+          <div class="about-links">
+            <button type="button" class="link-btn" id="about-repo">Репозиторий на GitHub</button>
+            <button type="button" class="link-btn" id="about-releases">Релизы</button>
+            <button type="button" class="link-btn" id="about-issues">Сообщить о проблеме</button>
+          </div>
+        </div>
+
+        <div class="panel about-panel">
+          <p class="panel-title">Обновления</p>
+          <p class="about-note">Приложение проверит последнюю версию на GitHub. Файлы и обновления не скачиваются автоматически — ссылку на релиз вы откроете сами.</p>
+          <div class="about-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="check-updates">
+              <span class="btn-label">Проверить обновления</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="link-btn" id="update-open-release" hidden>Открыть релиз на GitHub</button>
+          </div>
+          <p class="state-text" id="update-result" role="status" hidden></p>
+        </div>
+
+        <div class="panel about-panel">
+          <p class="panel-title">Диагностика для багрепорта</p>
+          <p class="about-note">Скопирует версии приложения, ОС и компонентов, пути и код последней ошибки. API-ключи и содержимое MCP-серверов в отчёт не попадают.</p>
+          <div class="about-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="copy-diagnostics">
+              <span class="btn-label">Скопировать диагностику для багрепорта</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
+          </div>
+          <p class="state-text" id="diagnostics-result" role="status" hidden></p>
+        </div>
+
+        <p class="fine-print">TokenRouter Studio не является официальным продуктом Anthropic или TokenRouter. Claude Code — торговая марка Anthropic.</p>
+      </section>
     </main>
   </div>
 
@@ -402,6 +531,141 @@
         <button type="button" class="btn btn-danger" id="uninstall-confirm">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"></path></svg>
           <span class="btn-label">Удалить программу и данные</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="key-update-dialog" aria-labelledby="key-update-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="key-update-title">Обновить API-ключ</h2>
+        <p class="confirm-lead" id="key-update-lead"></p>
+      </div>
+      <div class="field">
+        <label for="key-update-input">Новый API-ключ TokenRouter</label>
+        <div class="input-wrap">
+          <input id="key-update-input" type="password" placeholder="sk-..." autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="key-update-error">
+        </div>
+        <p class="field-error" id="key-update-error" role="alert" hidden></p>
+      </div>
+      <p class="confirm-note">Новый ключ сначала проверяется на api.tokenrouter.com, затем перезаписывается в файлах профиля (settings и env). Старый ключ нигде не сохраняется.</p>
+      <div class="notice notice-info" id="key-update-warning" role="status" hidden>
+        <p id="key-update-warning-text"></p>
+        <div class="confirm-inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="key-update-restart-proxy">
+            <span class="btn-label">Перезапустить прокси</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="key-update-warning-close">Закрыть</button>
+        </div>
+      </div>
+      <div class="notice notice-error" id="key-update-danger" role="alert" hidden>
+        <p id="key-update-danger-text"></p>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="key-update-cancel">Отменить</button>
+        <button type="button" class="btn btn-primary" id="key-update-submit">
+          <span class="btn-label">Обновить ключ</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="rebuild-dialog" aria-labelledby="rebuild-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="rebuild-title">Пересобрать с другой моделью</h2>
+        <p class="confirm-lead" id="rebuild-lead"></p>
+      </div>
+      <div class="field">
+        <label for="rebuild-model">Новая модель</label>
+        <select id="rebuild-model" class="select-input" aria-describedby="rebuild-catalog-hint rebuild-error"></select>
+        <p class="hint" id="rebuild-catalog-hint">Загружаю каталог моделей…</p>
+        <p class="field-error" id="rebuild-error" role="alert" hidden></p>
+      </div>
+      <fieldset class="mode-group">
+        <legend class="group-label">Режим подключения</legend>
+        <div class="mode-list">
+          <label class="mode-card mode-card-compact">
+            <input type="radio" name="rebuild-mode" value="direct">
+            <span class="mode-body">
+              <span class="mode-head">
+                <span class="mode-title">Напрямую через TokenRouter</span>
+                <span class="mode-radio" aria-hidden="true"></span>
+              </span>
+              <span class="mode-desc">Без локального прокси: только текст, для совместимых моделей.</span>
+            </span>
+          </label>
+          <label class="mode-card mode-card-compact">
+            <input type="radio" name="rebuild-mode" value="proxy">
+            <span class="mode-body">
+              <span class="mode-head">
+                <span class="mode-title">Через локальный LiteLLM-прокси</span>
+                <span class="mode-radio" aria-hidden="true"></span>
+              </span>
+              <span class="mode-desc">Мышление и изображения для DeepSeek и других OpenAI-совместимых моделей.</span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+      <p class="confirm-note">Файлы профиля будут пересозданы. API-ключ, режим bypassPermissions и остальные настройки сохранятся. Если новая модель получит другую папку (слаг), старая папка профиля будет удалена, а ярлык пересоздан.</p>
+      <div class="notice notice-error" id="rebuild-danger" role="alert" hidden>
+        <p id="rebuild-danger-text"></p>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="rebuild-cancel">Отменить</button>
+        <button type="button" class="btn btn-primary" id="rebuild-submit">
+          <span class="btn-label">Пересобрать профиль</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="profile-delete-dialog" aria-labelledby="profile-delete-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="profile-delete-title">Удалить профиль?</h2>
+        <p class="confirm-lead" id="profile-delete-lead"></p>
+      </div>
+      <ul class="confirm-list" id="profile-delete-list" aria-label="Что будет удалено"></ul>
+      <p class="confirm-note">Будут удалены только папка этого профиля (вместе с хранящимся в ней API-ключом) и его ярлык на рабочем столе. Claude Code, LiteLLM и другие профили останутся на месте.</p>
+      <div class="notice notice-error" id="profile-delete-error" role="alert" hidden>
+        <p id="profile-delete-error-text"></p>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="profile-delete-cancel">Отменить</button>
+        <button type="button" class="btn btn-danger" id="profile-delete-confirm">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"></path></svg>
+          <span class="btn-label">Удалить профиль</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="components-dialog" aria-labelledby="components-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="components-title">Диагностика компонентов</h2>
+        <p class="confirm-lead">Проверка Claude Code, uv и LiteLLM на этом компьютере. Ничего не изменяется, пока вы не нажмёте «Проверить и починить».</p>
+      </div>
+      <ul class="confirm-list" id="components-list" aria-label="Состояние компонентов"></ul>
+      <p class="dep-progress" id="components-progress" role="status" aria-live="polite" hidden></p>
+      <div class="notice notice-error" id="components-error" role="alert" hidden>
+        <p id="components-error-text"></p>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="components-close">Закрыть</button>
+        <button type="button" class="btn btn-ghost" id="components-recheck">
+          <span class="btn-label">Проверить снова</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="btn btn-primary" id="components-repair">
+          <span class="btn-label">Проверить и починить</span>
           <span class="spinner" aria-hidden="true"></span>
         </button>
       </div>

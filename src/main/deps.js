@@ -238,14 +238,15 @@ function detectDependencies(options = {}) {
   };
 }
 
-function planDependencySteps({ detection, mode, platform = process.platform }) {
+function planDependencySteps({ detection, mode, platform = process.platform, forceLitellm = false }) {
   const steps = [];
   if (!detection || !detection.claude || !detection.claude.found) {
     steps.push({ id: 'claude', message: 'Устанавливаю Claude Code…' });
   }
   if (mode === 'proxy') {
     const litellmFound = Boolean(detection && detection.litellm && detection.litellm.found);
-    if (!litellmFound) {
+    // forceLitellm: a present but damaged LiteLLM environment is reinstalled.
+    if (!litellmFound || forceLitellm === true) {
       if (!detection || !detection.uv || !detection.uv.found) {
         steps.push({ id: 'uv', message: 'Устанавливаю uv…' });
       }
@@ -435,6 +436,7 @@ async function ensureDependencies(options = {}) {
     mode = 'direct',
     platform = process.platform,
     detectOptions = {},
+    forceLitellm = false,
     runCommand = (command, args, runOptions) =>
       runCommandProcess(command, args, { timeoutMs: runOptions.timeoutMs }),
     stopLitellmProcesses = stopLitellmToolProcesses,
@@ -448,7 +450,7 @@ async function ensureDependencies(options = {}) {
     results[key] = { status: detection[key].found ? 'present' : 'skipped' };
   }
 
-  const steps = planDependencySteps({ detection, mode, platform });
+  const steps = planDependencySteps({ detection, mode, platform, forceLitellm });
   for (const step of steps) {
     const { id } = step;
     if (step.unsupported) {
@@ -507,6 +509,122 @@ async function ensureDependencies(options = {}) {
   };
 }
 
+/**
+ * Запускает `<file> --version` и возвращает первую непустую строку (до 80
+ * символов). .cmd/.bat-обёртки пропускаются: их нельзя запускать без shell.
+ */
+function readVersionOutput(filePath, options = {}) {
+  const { platform = process.platform, runner = execFileSync, timeoutMs = 4000 } = options;
+  if (typeof filePath !== 'string' || !filePath) return '';
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(filePath)) return '';
+  const pick = (raw) =>
+    String(raw || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean)
+      ?.slice(0, 80) || '';
+  try {
+    const out = runner(filePath, ['--version'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+    });
+    return pick(out);
+  } catch (error) {
+    if (error && error.stdout) return pick(error.stdout);
+    return '';
+  }
+}
+
+function defaultVenvDirFor({ homeDir, platform, env }) {
+  if (platform === 'win32') return litellmToolDirFromEnvironment({ env, homeDir });
+  const root = path.resolve(homeDir || os.homedir());
+  return path.join(root, '.local', 'share', 'uv', 'tools', 'litellm');
+}
+
+/**
+ * Подробная диагностика компонентов (B5): версии Claude Code и uv, целостность
+ * окружения LiteLLM (pyvenv.cfg, интерпретатор, пакеты litellm и a2a).
+ */
+function diagnoseComponents(options = {}) {
+  const {
+    homeDir = os.homedir(),
+    platform = process.platform,
+    env = process.env,
+    exists = fs.existsSync,
+    readFileSync = fs.readFileSync,
+    which = defaultWhich,
+    runner = execFileSync,
+  } = options;
+  const detection = detectDependencies({ homeDir, platform, exists, readFileSync, which, env });
+  const safeExists = (target) => {
+    try {
+      return Boolean(exists(target));
+    } catch {
+      return false;
+    }
+  };
+  const safeRead = (target) => {
+    try {
+      return String(readFileSync(target));
+    } catch {
+      return '';
+    }
+  };
+  const claude = {
+    found: detection.claude.found,
+    path: detection.claude.path,
+    version: detection.claude.found ? readVersionOutput(detection.claude.path, { platform, runner }) : '',
+  };
+  const uv = {
+    found: detection.uv.found,
+    path: detection.uv.path,
+    version: detection.uv.found ? readVersionOutput(detection.uv.path, { platform, runner }) : '',
+  };
+
+  const win = platform === 'win32';
+  const venvDir = defaultVenvDirFor({ homeDir, platform, env });
+  const checks = { pyvenv: false, homePython: false, python: false, litellm: false, a2a: false };
+  const issues = [];
+  if (!safeExists(venvDir)) {
+    issues.push('venv_missing');
+  } else {
+    const cfgPath = path.join(venvDir, 'pyvenv.cfg');
+    checks.pyvenv = safeExists(cfgPath);
+    if (!checks.pyvenv) {
+      issues.push('pyvenv_missing');
+    } else {
+      const homePath = readPyvenvHomeInfo(safeRead(cfgPath));
+      checks.homePython = Boolean(homePath) && safeExists(path.join(homePath, win ? 'python.exe' : 'python3'));
+      if (!checks.homePython) issues.push('home_python_missing');
+    }
+    const pythonExe = win ? path.join(venvDir, 'Scripts', 'python.exe') : path.join(venvDir, 'bin', 'python');
+    checks.python = safeExists(pythonExe);
+    if (!checks.python) issues.push('python_missing');
+    const sitePackages = win
+      ? path.join(venvDir, 'Lib', 'site-packages')
+      : path.join(venvDir, 'lib', `python${LITELLM_PYTHON}`, 'site-packages');
+    checks.litellm = safeExists(path.join(sitePackages, 'litellm'));
+    checks.a2a = safeExists(path.join(sitePackages, 'a2a'));
+    if (!checks.litellm) issues.push('litellm_missing');
+    if (!checks.a2a) issues.push('a2a_missing');
+  }
+  const healthy = win
+    ? checks.pyvenv && checks.homePython && checks.python && checks.litellm && checks.a2a
+    : detection.litellm.found;
+  const litellm = {
+    found: detection.litellm.found,
+    path: detection.litellm.path,
+    healthy,
+    venvDir,
+    checks,
+    issues,
+  };
+  const needsRepair = !claude.found || !litellm.found || !litellm.healthy;
+  return { claude, uv, litellm, needsRepair };
+}
+
 module.exports = {
   CLAUDE_INSTALL_URL,
   UV_INSTALL_URL,
@@ -523,4 +641,8 @@ module.exports = {
   buildStepCommand,
   runCommandProcess,
   ensureDependencies,
+  powershellPath,
+  readPyvenvHomeInfo,
+  readVersionOutput,
+  diagnoseComponents,
 };

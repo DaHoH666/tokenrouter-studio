@@ -4,8 +4,8 @@
 
 | Версия | Поддерживается |
 | --- | --- |
-| 1.1.x | Да |
-| < 1.1.0 | Нет |
+| 1.2.x | Да |
+| < 1.2.0 | Нет |
 
 ## Как сообщить об уязвимости
 
@@ -24,6 +24,7 @@
 - главный процесс (`src/main/`), preload и IPC-каналы;
 - рендерер (`src/renderer/`) и CSP;
 - клиент TokenRouter (`tokenrouter.js`), хранение ключа (`keyStore.js`);
+- «Мои профили» (`profiles.js`), управление LiteLLM-прокси (`proxy.js`), «О программе» и диагностика (`about.js`);
 - генератор профиля и запись файлов (`installer.js`), автоустановка компонентов (`deps.js`);
 - полное удаление и отложенная очистка (`uninstaller.js`);
 - скрипты сборки и растеризации иконок (`scripts/`, конфигурация `electron-builder`).
@@ -36,7 +37,7 @@
 - отсутствие подписи кода у EXE и связанные с этим предупреждения SmartScreen;
 - содержимое профиля, который пользователь намеренно передал третьим лицам (ключ в `env`/`settings.*.json` хранится в открытом виде — так его читает Claude Code).
 
-## Модель угроз и меры защиты (версия 1.1.0)
+## Модель угроз и меры защиты (версия 1.2.0)
 
 ### Изоляция рендерера
 
@@ -48,11 +49,22 @@
 
 ### IPC
 
-- Preload отдаёт узкий API `window.studio` (`app:info`, `tr:listModels`, `store:*`, `installer:*`, `deps:install`, `claude:launch`, `shell:openPath`, `shell:openExternal`, `clipboard:write`, `app:uninstallPreview`, `app:uninstall`).
+- Preload отдаёт узкий API `window.studio` (`app:info`, `tr:listModels`, `store:*`, `installer:*`, `deps:install`, `claude:launch`, `shell:openPath`, `shell:openExternal`, `clipboard:write`, `profiles:list`, `profiles:launch`, `profiles:recreateShortcut`, `profiles:deletePreview`, `profiles:delete`, `profiles:proxyStatus`, `profiles:proxyStart`, `profiles:proxyStop`, `profiles:proxyRestart`, `profiles:updateKey`, `profiles:catalog`, `profiles:rebuild`, `profiles:testModel`, `cache:summary`, `components:diagnose`, `components:repair`, `app:about`, `app:checkUpdates`, `app:diagnostics`, `app:uninstallPreview`, `app:uninstall`).
 - Все каналы зарегистрированы через `handle(...)`: до вызова обработчика проверяется `isTrustedSender` — событие пришло из `senderFrame`, и это именно `mainFrame` главного окна, а URL фрейма — локальный `index.html` (без query/hash; для Windows без учёта регистра, с учётом 8.3-коротких путей). Иначе возвращается `{ ok: false, error: { code: 'NOT_ALLOWED' } }`.
 - `claude:launch` принимает только файл лаунчера внутри папки профиля, реально установленной через это приложение (реестр `installedDirs`), и открывает его через `shell.openPath` — без командной строки и пользовательских аргументов.
-- `shell:openPath` разрешён только для известных папок приложения/профилей; `shell:openExternal` — только `https://tokenrouter.com` и `https://www.tokenrouter.com`; `clipboard:write` ограничен 8192 символами.
+- `profiles:*` принимают только существующую папку профиля из реестра `installations.json` (реестр хранит `mode`, `port` и `slug`; записи с некорректными значениями отбрасываются при чтении); `profiles:delete` требует явного подтверждения и удаляет только папку профиля и его ярлык на рабочем столе с меткой приложения; `profiles:rebuild` пересоздаёт файлы только внутри этой папки после проверки пути.
+- `shell:openPath` разрешён только для известных папок приложения/профилей; `shell:openExternal` — только `https://tokenrouter.com`, `https://www.tokenrouter.com` и страницы этого репозитория на `https://github.com/DaHoH666/tokenrouter-studio…` (без порта и учётных данных); `clipboard:write` ограничен 200 000 символами.
 - Запись файлов профиля разрешена только внутрь выбранной пользователем папки профилей; имена файлов и slug проверяются.
+
+### Управление прокси, тестовый запрос и диагностика
+
+- Запуск прокси (`profiles:proxyStart`) выполняет `cmd.exe /d /c proxy.cmd` с фиксированными аргументами и рабочей папкой профиля, скрыто и отдельно от приложения; вывод дописывается в `proxy.log` этого профиля. Скрипт запускается только если он есть в папке профиля, а в `env` есть мастер-ключ. При старте проверяются только строки лога, дописанные после запуска.
+- Остановка (`profiles:proxyStop`) и перезапуск (`profiles:proxyRestart`) запускают PowerShell-скрипт с фиксированным текстом; папка профиля передаётся через переменную окружения `TR_STOP_PROFILE_DIR` (не через командную строку). Скрипт завершает только процессы python/uvicorn, в командной строке которых указан `--config` из этой папки; чужие процессы и прокси других профилей не затрагиваются.
+- Проверка статуса и тестовый запрос к прокси обращаются только к `http://127.0.0.1:<порт профиля>`; порт берётся из `settings.*.json`/реестра и проверяется на диапазон 1024–65535. Тестовый запрос к модели в прямом режиме идёт на `https://api.tokenrouter.com/v1/messages` с `redirect: 'error'` и `credentials: 'omit'`, ключ передаётся в `x-api-key`; объём запроса ограничен (до 64 токенов, подсказка до 200 символов), ответ обрезается, текст ошибок маскирует секреты.
+- `proxy.log` и диагностика очищаются от секретов: `sk-…` и `Bearer …` заменяются на `sk-••••`/`••••`, значения `TOKENROUTER_API_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_CMD` — на `••••`; домашняя папка пользователя сворачивается в `~`; ANSI-коды из лога удаляются.
+- «Скопировать диагностику для багрепорта» (`app:diagnostics`) собирает версию приложения, ОС, версии CLI, пути и коды ошибок; содержимое `env`, `settings.*.json`, `credentials.bin` и MCP-конфигураций в отчёт не попадает.
+- `components:repair` переустанавливает LiteLLM тем же способом, что и автоустановка (официальный `uv tool install` с фиксированными аргументами), перед этим останавливая только процессы LiteLLM из `%APPDATA%\uv\tools\litellm`.
+- Проверка обновлений (`app:checkUpdates`) выполняется только по нажатию кнопки: один `GET` к `https://api.github.com/repos/DaHoH666/tokenrouter-studio/releases/latest` с `User-Agent: TokenRouterStudio/<версия>` и без ключей; ответ ограничен 300 000 символов; ссылка на релиз принимается только если она ведёт на `github.com/DaHoH666/tokenrouter-studio/...`, иначе используется канонический URL; автоскачивания и автообновления нет.
 
 ### API-ключ и сеть
 
@@ -76,11 +88,13 @@
 - `%APPDATA%\TokenRouter Studio` и EXE удаляются только в собранной (packaged) версии; из реестра установок и ярлыков принимаются только существующие папки профилей и `.lnk` с меткой приложения; реестр установок (`installations.json`) не может направить удаление в защищённые пути.
 - Отложенная очистка выполняется PowerShell из временного `.ps1`-файла, который создаётся эксклюзивно (`fs.writeFileSync(..., { mode: 0o600, flag: 'wx' })` — без перезаписи существующего файла и с правами только для владельца на POSIX) и удаляет себя после запуска.
 
-## Проверка зависимостей (2026-12-17)
+## Проверка зависимостей (2026-12-18)
 
 - У приложения **нет production-зависимостей**: в `package.json` только `devDependencies` (`electron` 45.7.0 и `electron-builder` 26.18.0); в `asar` упаковываются только `src/**/*`, `resources/**/*` и `package.json`. `cache_optimizer.py` — собственный скрипт проекта, не сторонний пакет.
 - `npm audit --omit=dev` — **0 уязвимостей**.
-- Полный `npm audit` (только dev-инструменты сборки) — **13 advisories** (12 moderate, 1 high в `tar`), все транзитивные через `electron-builder` → `app-builder-lib` / `@electron/asar` / `dmg-builder` / `electron-winstaller` / `glob` / `minimatch` / `rimraf` / `semver` / `temp`. Они не входят в готовый EXE и не эксплуатируются во время работы приложения. `npm audit fix` без понижения `electron-builder` до 25.x (мажорное изменение) их не устраняет; следим за обновлениями upstream.
+- Полный `npm audit` (только dev-инструменты сборки) — **12 advisories** (все moderate: `@electron/asar`, `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder`, `electron-builder-squirrel-windows`, `electron-winstaller`, `glob`, `minimatch`, `rimraf`, `semver`, `temp`), все транзитивные через `electron-builder` 26.x. Они не входят в готовый EXE и не эксплуатируются во время работы приложения.
+- Прежняя высокая уязвимость в `tar` (<= 8.0.1, транзитивно через `app-builder-lib` и `node-gyp`) устранена в `package.json` через `"overrides": { "tar": "^8.1.10" }`; `tar` 8 требует Node >= 22, что совпадает с матрицей CI (Node 22 и 24). API `tar.extract`/`tar.create`/`tar.list`, которые используют сборочные инструменты, проверены на `tar` 8.1.10.
+- Оставшиеся 12 moderate закрываются только в следующей мажорной ветке `electron-builder` 27 (пока alpha) либо понижением до 25.x; следим за обновлениями upstream и алертами Dependabot (dev-only, транзитивные).
 - Для запуска тестов в CI без скачивания бинарника Electron используется `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.
 
 ## Известные ограничения и доверенные допущения
@@ -97,7 +111,7 @@
 В описании каждого релиза публикуется SHA-256 для каждого артефакта. Перед запуском скачанного EXE сравните хеш:
 
 ```powershell
-Get-FileHash .\TokenRouter-Studio-1.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\TokenRouter-Studio-1.2.0-win-x64.exe -Algorithm SHA256
 ```
 
 Собирайте приложение самостоятельно (`npm run dist`) из исходников этого репозитория, если не хотите доверять готовому бинарнику.

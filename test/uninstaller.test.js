@@ -85,10 +85,55 @@ test('install registry persists, dedupes and tolerates corrupt files', () => {
 
     fs.writeFileSync(registry.file, '{not json');
     assert.deepEqual(registry.listInstalls(), []);
-    fs.writeFileSync(registry.file, JSON.stringify({ installs: [null, { dir: '' }, { dir: 'C:\\x', shortcutPath: 5 }] }));
+    fs.writeFileSync(
+      registry.file,
+      JSON.stringify({ installs: [null, { dir: '' }, { dir: 'C:\\x', shortcutPath: 5 }] }),
+    );
     assert.deepEqual(registry.listInstalls(), [
-      { dir: 'C:\\x', launchPath: '', modelId: '', shortcutPath: '' },
+      { dir: 'C:\\x', launchPath: '', modelId: '', shortcutPath: '', mode: '', port: 0, slug: '' },
     ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('install registry stores validated mode, port and slug for profiles', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-registry-meta-'));
+  try {
+    const registry = createInstallRegistry({ userDataDir: dir });
+    const profile = path.join(dir, 'profiles', 'proxy-one');
+    assert.equal(
+      registry.addInstall({ dir: profile, modelId: 'deepseek/model', mode: 'proxy', port: 4011, slug: 'deepseek-model' }),
+      true,
+    );
+    assert.equal(
+      registry.addInstall({ dir: profile, modelId: 'deepseek/model', mode: 'direct', port: 4096, slug: 'other-slug' }),
+      true,
+    );
+    assert.equal(registry.listInstalls().length, 1);
+    assert.deepEqual(
+      { mode: registry.listInstalls()[0].mode, port: registry.listInstalls()[0].port, slug: registry.listInstalls()[0].slug },
+      { mode: 'direct', port: 4096, slug: 'other-slug' },
+    );
+
+    // Corrupt meta read back from disk is dropped, not trusted.
+    fs.writeFileSync(
+      registry.file,
+      JSON.stringify({
+        installs: [{ dir: profile, mode: 'proxy', port: 4011, slug: 'ok-slug' }],
+      }),
+    );
+    const loaded = registry.listInstalls()[0];
+    assert.deepEqual({ mode: loaded.mode, port: loaded.port, slug: loaded.slug }, { mode: 'proxy', port: 4011, slug: 'ok-slug' });
+
+    fs.writeFileSync(
+      registry.file,
+      JSON.stringify({
+        installs: [{ dir: profile, mode: 'bogus', port: 99999, slug: '../evil' }],
+      }),
+    );
+    const sanitized = registry.listInstalls()[0];
+    assert.deepEqual({ mode: sanitized.mode, port: sanitized.port, slug: sanitized.slug }, { mode: '', port: 0, slug: '' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

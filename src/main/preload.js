@@ -32,4 +32,29 @@ contextBridge.exposeInMainWorld('studio', {
   copyText: (text) => invoke('clipboard:write', text),
   uninstallPreview: () => invoke('app:uninstallPreview'),
   uninstall: (payload) => invoke('app:uninstall', payload),
+
+  // Мои профили
+  listProfiles: () => invoke('profiles:list'),
+  launchProfile: (dir) => invoke('profiles:launch', dir),
+  recreateShortcut: (dir) => invoke('profiles:recreateShortcut', dir),
+  deleteProfilePreview: (dir) => invoke('profiles:deletePreview', dir),
+  deleteProfile: (payload) => invoke('profiles:delete', payload),
+  proxyStatus: (dir) => invoke('profiles:proxyStatus', dir),
+  proxyStart: (dir) => invoke('profiles:proxyStart', dir),
+  proxyStop: (dir) => invoke('profiles:proxyStop', dir),
+  proxyRestart: (dir) => invoke('profiles:proxyRestart', dir),
+  updateProfileKey: (payload) => invoke('profiles:updateKey', payload),
+  profileCatalog: (dir) => invoke('profiles:catalog', dir),
+  rebuildProfile: (payload) => invoke('profiles:rebuild', payload),
+  testProfileModel: (dir) => invoke('profiles:testModel', dir),
+  cacheSummary: () => invoke('cache:summary'),
+
+  // Диагностика компонентов
+  diagnoseComponents: () => invoke('components:diagnose'),
+  repairComponents: () => invoke('components:repair'),
+
+  // О программе
+  getAbout: () => invoke('app:about'),
+  checkUpdates: () => invoke('app:checkUpdates'),
+  getDiagnostics: (clientInfo) => invoke('app:diagnostics', clientInfo),
 });

@@ -2145,3 +2145,678 @@ html[data-theme="newyear"] .notice-info {
     animation-duration: 1400ms;
   }
 }
+
+/* ---------- Rail navigation (1.2.0) ---------- */
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-1);
+}
+
+.rail-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: opacity var(--motion-150) var(--ease-out), background-color var(--motion-150) var(--ease-out);
+}
+
+.rail-link svg {
+  flex: none;
+}
+
+.rail-link:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.rail-link.is-active {
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+.rail-link.is-active svg {
+  color: var(--accent);
+}
+
+.rail-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.app-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+}
+
+/* ---------- Shared tones, badges, state text (1.2.0) ---------- */
+
+:root {
+  --warn: #f5c451;
+  --warn-border: rgba(245, 196, 81, 0.36);
+  --warn-bg: rgba(245, 196, 81, 0.1);
+}
+
+.tone-ok {
+  color: var(--ok);
+}
+
+.tone-warn {
+  color: var(--warn);
+}
+
+.tone-error {
+  color: var(--danger);
+}
+
+.tone-muted {
+  color: var(--text-3);
+}
+
+.tone-info {
+  color: var(--text-2);
+}
+
+.state-text {
+  margin: var(--space-3) 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.state-text.tone-ok {
+  color: var(--ok);
+}
+
+.state-text.tone-warn {
+  color: var(--warn);
+}
+
+.state-text.tone-error {
+  color: var(--danger);
+}
+
+.state-text.tone-muted {
+  color: var(--text-3);
+}
+
+.status-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border: 1px solid var(--border-2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.badge-proxy {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+.badge-ok {
+  border-color: rgba(74, 222, 156, 0.38);
+  background: rgba(74, 222, 156, 0.1);
+  color: var(--ok);
+}
+
+.badge-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.badge-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.cache-summary {
+  margin: 0 0 var(--space-4);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+/* ---------- My profiles screen (1.2.0) ---------- */
+
+.profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.profile-list:empty {
+  display: none;
+}
+
+.profile-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 140% at var(--mx, 18%) var(--my, 0%), rgba(255, 255, 255, 0.13), transparent 46%),
+    linear-gradient(150deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.025) 42%, rgba(255, 255, 255, 0.05)),
+    var(--glass-fill);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03),
+    0 18px 40px -22px rgba(0, 0, 0, 0.75);
+}
+
+.profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+}
+
+.profile-title {
+  min-width: 0;
+}
+
+.profile-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.profile-model {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.profile-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.profile-meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.profile-meta-row dt {
+  flex: none;
+  width: 64px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.profile-meta-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.profile-meta-row code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.profile-proxy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border-1);
+  border-radius: 10px;
+  background: rgba(10, 12, 17, 0.45);
+}
+
+.proxy-status-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-1);
+}
+
+.proxy-status-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.proxy-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.proxy-controls .link-btn {
+  margin-left: auto;
+  padding: var(--space-1) 0;
+  font-size: 13px;
+}
+
+.proxy-log-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.proxy-log-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+}
+
+.proxy-log-actions .hint {
+  margin: 0;
+}
+
+.proxy-log-actions .link-btn {
+  font-size: 13px;
+}
+
+.proxy-log {
+  margin: 0;
+  padding: var(--space-3);
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  background: rgba(6, 8, 12, 0.72);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.proxy-log code {
+  font: inherit;
+}
+
+.profile-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-1);
+}
+
+.profile-result.tone-ok {
+  border-color: rgba(74, 222, 156, 0.35);
+  background: rgba(74, 222, 156, 0.08);
+  color: var(--text-1);
+}
+
+.profile-result.tone-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--text-1);
+}
+
+.profile-result.tone-error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--text-1);
+}
+
+.profile-result.tone-info {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+.profile-result-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-result-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.profile-result-actions:empty {
+  display: none;
+}
+
+.profile-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.profile-actions .profile-delete {
+  margin-left: auto;
+}
+
+.btn-ghost.profile-delete:hover {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.btn:disabled {
+  cursor: default;
+}
+
+.profile-card .btn:disabled:not(.is-loading),
+.confirm-dialog .btn:disabled:not(.is-loading) {
+  opacity: 0.5;
+}
+
+.btn.is-loading {
+  cursor: progress;
+}
+
+.link-btn:disabled,
+.link-btn:disabled:hover {
+  color: var(--text-3);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* ---------- Dialogs: select, compact mode cards, inline actions (1.2.0) ---------- */
+
+#rebuild-dialog,
+#components-dialog {
+  width: min(600px, calc(100vw - 32px));
+}
+
+.select-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 36px 0 var(--space-3);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  background-color: var(--input-bg);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a4adc0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  color: var(--text-1);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.select-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.select-input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.select-input option {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.mode-card-compact {
+  padding: var(--space-3) var(--space-4) var(--space-3) 48px;
+  border-radius: 10px;
+}
+
+.mode-card-compact input {
+  top: 15px;
+}
+
+.mode-card-compact .mode-radio {
+  top: 15px;
+}
+
+.mode-card-compact .mode-body {
+  gap: 2px;
+}
+
+.mode-card-compact .mode-title {
+  font-size: 14px;
+}
+
+.mode-card-compact .mode-desc {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.confirm-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-1);
+}
+
+/* ---------- Components dialog (1.2.0) ---------- */
+
+.component-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.component-line .badge {
+  margin-left: auto;
+}
+
+.component-detail {
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+#components-progress {
+  margin: 0;
+  max-width: none;
+}
+
+#components-dialog .notice {
+  margin: 0;
+}
+
+/* ---------- About screen (1.2.0) ---------- */
+
+.about-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6);
+}
+
+.about-panel + .about-panel {
+  margin-top: var(--space-4);
+}
+
+.about-panel .summary-row dt {
+  width: 190px;
+}
+
+.about-panel .panel-title {
+  margin-bottom: 0;
+}
+
+.about-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  flex-wrap: wrap;
+}
+
+.about-links .link-btn,
+.about-actions .link-btn {
+  font-size: 14px;
+}
+
+.about-note {
+  margin: 0;
+  max-width: 70ch;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.about-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+}
+
+.about-actions .btn {
+  cursor: pointer;
+}
+
+.about-actions .btn:disabled {
+  cursor: default;
+}
+
+/* ---------- Responsive additions (1.2.0) ---------- */
+
+@media (max-width: 980px) {
+  .rail-nav {
+    flex-direction: row;
+    padding-top: 0;
+    border-top: none;
+  }
+
+  .rail-link {
+    width: auto;
+    padding: var(--space-2);
+  }
+}
+
+@media (max-width: 640px) {
+  .rail-link {
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+    font-size: 12px;
+  }
+
+  .rail-link svg {
+    display: none;
+  }
+
+  .profile-card {
+    padding: var(--space-4);
+  }
+
+  .profile-head {
+    flex-direction: column;
+  }
+
+  .profile-badges {
+    justify-content: flex-start;
+  }
+
+  .profile-meta-row {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .proxy-controls .link-btn {
+    margin-left: 0;
+  }
+
+  .profile-actions .profile-delete {
+    margin-left: 0;
+  }
+
+  .about-panel {
+    padding: var(--space-4);
+  }
+
+  .about-panel .summary-row {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .about-panel .summary-row dt {
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-link,
+  .rail-link:hover {
+    transition: opacity var(--motion-100) ease;
+  }
+}
