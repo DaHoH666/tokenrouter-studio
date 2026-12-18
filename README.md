@@ -43,7 +43,7 @@
 
 | Платформа | Файл | Размер | SHA-256 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | [`TokenRouter-Studio-1.2.0-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe) | ≈ 106 МБ | `29AF2938E3D3A59441940A0A8FE10B76A9F2ADA610DC2A42770AE0AFB8140F6E` |
+| Windows 10/11 x64 | [`TokenRouter-Studio-1.2.0-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe) | ≈ 106 МБ | `C6048B7D34B9CFE9005278F6ED5FAF1F9E08821CF126BA34A723E4543C30F383` |
 
 Проверить файл после скачивания:
 

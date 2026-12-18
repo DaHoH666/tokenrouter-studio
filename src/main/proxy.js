@@ -84,7 +84,6 @@ function checkPortListening(port, { connectImpl = (options) => net.createConnect
       return;
     }
     const timer = setTimeout(() => finish(false), timeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
     if (!socket || typeof socket.on !== 'function') {
       clearTimeout(timer);
       finish(false);
