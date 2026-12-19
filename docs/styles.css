@@ -1207,10 +1207,10 @@ li { list-style: none; }
   .stats > div { padding: 18px 16px; }
   .stats dd { font-size: 13px; }
 
-  .g-tabs { gap: 4px; padding: 4px; }
-  .g-tab { padding: 10px 8px; font-size: 13px; gap: 7px; justify-content: center; }
+  .g-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; }
+  .g-tab { padding: 10px 6px; font-size: 13px; gap: 7px; justify-content: center; }
   .g-tab-n { display: none; }
-  .g-tab-label { white-space: nowrap; }
+  .g-tab-label { min-width: 0; white-space: normal; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
   .g-frame { padding: 6px; border-radius: 16px; }
   .g-frame::before { display: none; }
   .g-panel { border-radius: 11px; }
