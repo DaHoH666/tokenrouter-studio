@@ -14,6 +14,8 @@ npm test       # модульные тесты (node --test)
 
 Если бинарник Electron не скачался: `node node_modules\electron\install.js`.
 
+Файл `.npmrc` (`legacy-peer-deps=true`) и блок `overrides` в `package.json` нужны, чтобы `npm audit` на `electron-builder` 26.x был чистым (закрывают dev-зависимости `glob`, `minimatch`, `@electron/asar`, `semver`); не удаляйте их без замены. Подробности — в `SECURITY.md`.
+
 ## Процесс
 
 1. Откройте issue или обсудите изменение заранее, если оно заметное (новые функции, изменение IPC-контракта, формата профиля, поведения удаления).

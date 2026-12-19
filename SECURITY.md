@@ -88,13 +88,18 @@
 - `%APPDATA%\TokenRouter Studio` и EXE удаляются только в собранной (packaged) версии; из реестра установок принимаются только существующие папки профилей, прошедшие проверку `isVerifiedProfileDir` (имя-slug, `settings.<slug>.json` с валидной моделью и лаунчер). Ярлык удаляется только если это прямой потомок рабочего стола, его описание содержит метку приложения, а папка запуска совпадает с удаляемым профилем; поддельные или подозрительные ярлыки пропускаются и попадают в диагностику (`UNVERIFIED_SHORTCUT`, `UNSAFE_SHORTCUT`, `SHORTCUT_OUTSIDE_DESKTOP`). Реестр установок (`installations.json`) не может направить удаление в защищённые или посторонние пути.
 - Отложенная очистка выполняется PowerShell из временного `.ps1`-файла, который создаётся эксклюзивно (`fs.writeFileSync(..., { mode: 0o600, flag: 'wx' })` — без перезаписи существующего файла и с правами только для владельца на POSIX) и удаляет себя после запуска.
 
-## Проверка зависимостей (2026-12-18)
+## Проверка зависимостей (2026-12-19)
 
 - У приложения **нет production-зависимостей**: в `package.json` только `devDependencies` (`electron` 45.7.0 и `electron-builder` 26.18.0); в `asar` упаковываются только `src/**/*`, `resources/**/*` и `package.json`. `cache_optimizer.py` — собственный скрипт проекта, не сторонний пакет.
-- `npm audit --omit=dev` — **0 уязвимостей**.
-- Полный `npm audit` (только dev-инструменты сборки) — **12 advisories** (все moderate: `@electron/asar`, `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder`, `electron-builder-squirrel-windows`, `electron-winstaller`, `glob`, `minimatch`, `rimraf`, `semver`, `temp`), все транзитивные через `electron-builder` 26.x. Они не входят в готовый EXE и не эксплуатируются во время работы приложения.
+- `npm audit --omit=dev` — **0 уязвимостей**; полный `npm audit` (с dev-инструментами сборки) — тоже **0 advisories** (проверено 2026-12-19).
 - Прежняя высокая уязвимость в `tar` (<= 8.0.1, транзитивно через `app-builder-lib` и `node-gyp`) устранена в `package.json` через `"overrides": { "tar": "^8.1.10" }`; `tar` 8 требует Node >= 22, что совпадает с матрицей CI (Node 22 и 24). API `tar.extract`/`tar.create`/`tar.list`, которые используют сборочные инструменты, проверены на `tar` 8.1.10.
-- Оставшиеся 12 moderate закрываются только в следующей мажорной ветке `electron-builder` 27 (пока alpha) либо понижением до 25.x; следим за обновлениями upstream и алертами Dependabot (dev-only, транзитивные).
+- 12 moderate advisories в dev-транзитивных зависимостях `electron-builder` (`glob` — GHSA-c6wh-w8c3-cv3g, `minimatch` — GHSA-c859-jr93-m5j4 и GHSA-g3hv-75wg-m249, `semver` — GHSA-rfgr-cjwv-66j6, а также их цепочки `@electron/asar`, `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder`, `electron-builder-squirrel-windows`, `electron-winstaller`, `rimraf`, `temp`) закрыты через `"overrides"` в `package.json`:
+  - `"@electron/asar": "^4.3.4"` — `asar` 4.3.4 работает на `glob` 14.0.9 и `minimatch` 11.0.19; API, которое вызывают `app-builder-lib` и `@electron/universal`, совместимо (проверено сборкой и сверкой `app.asar`).
+  - `"minimatch@^9.0.3": "^11.0.19"` и `"minimatch@^10.2.5": "^11.0.19"` — ключи с диапазоном версий, поэтому `dir-compare` и `filelist` сохраняют собственные `minimatch` 3.1.5 и 5.1.9 вне диапазона уязвимостей. Override для `app-builder-lib` рекомендован upstream (electron-userland/electron-builder#10538).
+  - `"semver@~7.7.3": "~7.8.6"` — закрывает ReDoS (GHSA-rfgr-cjwv-66j6) в `app-builder-lib`.
+- Файл `.npmrc` с `legacy-peer-deps=true` отключает автоустановку неиспользуемого peer-пакета `electron-builder-squirrel-windows` (сборка идёт только в portable-цель, Squirrel-установщик не используется). Вместе с ним из дерева ушли `electron-winstaller`, `temp`, `rimraf` 2.6.3 и `glob` 7.2.3.
+- `@electron/asar` 4 требует Node >= 22.12, поэтому `engines.node` в `package.json` — `>=22.12.0` (как и в матрице CI: Node 22 и 24). После изменений проверены `npm ci`, модульные тесты (210/210), `electron-builder --win --dir` и `npm run dist`; состав `app.asar` совпадает с релизом 1.2.1, отличается только `package.json` (в нём теперь есть `overrides`).
+- Когда `minimatch` 11 и `@electron/asar` 4 войдут в стабильный релиз `electron-builder` (electron-userland/electron-builder#10683), overrides можно будет убрать; до тех пор следим за upstream и алертами Dependabot.
 - Для запуска тестов в CI без скачивания бинарника Electron используется `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.
 
 ## Известные ограничения и доверенные допущения
