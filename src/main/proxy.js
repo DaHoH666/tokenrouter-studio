@@ -8,13 +8,20 @@
 
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { maskSecrets } = require('./about');
+const { maskSecrets, maskHome } = require('./about');
 const { powershellPath } = require('./deps');
 
 const PROXY_HOST = '127.0.0.1';
 const LOG_FILE = 'proxy.log';
+// Максимальный размер тела ответа /v1/models (5 МиБ): защита от вредоносного
+// или сломанного слушателя на локальном порту.
+const MAX_PROBE_BYTES = 5 * 1024 * 1024;
+// Сколько байт нового хвоста proxy.log читать на каждом опросе startProxy.
+const MAX_START_LOG_BYTES = 65536;
+const OWNER_CHECK_TIMEOUT_MS = 6000;
 const LOG_MARKERS = [
   { needle: 'failed to locate pyvenv.cfg', code: 'LITELLM_BROKEN' },
   { needle: 'TypeError: NoneType takes no arguments', code: 'LITELLM_INCOMPLETE' },
@@ -100,21 +107,235 @@ function checkPortListening(port, { connectImpl = (options) => net.createConnect
   });
 }
 
-async function fetchWithTimeout(fetchImpl, url, options, timeoutMs) {
+function abortError() {
+  const error = new Error('aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+/**
+ * Единый дедлайн на запрос: таймер держит AbortController до конца чтения тела
+ * ответа (а не только до получения заголовков) и отклоняет aborted при
+ * истечении времени, даже если fetch/поток игнорируют signal.
+ */
+function makeDeadline(timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const ms = Math.max(1, Number(timeoutMs) > 0 ? Number(timeoutMs) : 3000);
+  let expired = false;
+  let rejectAbort = null;
+  const aborted = new Promise((_, reject) => {
+    rejectAbort = reject;
+  });
+  aborted.catch(() => {});
+  const timer = setTimeout(() => {
+    expired = true;
+    try {
+      controller.abort();
+    } catch {
+      /* ignore */
+    }
+    rejectAbort(abortError());
+  }, ms);
+  return {
+    signal: controller.signal,
+    aborted,
+    get expired() {
+      return expired;
+    },
+    cancel() {
+      clearTimeout(timer);
+    },
+  };
+}
+
+function discardResponseBody(response) {
   try {
-    return await fetchImpl(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
+    const body = response && response.body;
+    if (!body) return;
+    if (typeof body.cancel === 'function') {
+      const pending = body.cancel();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    }
+  } catch {
+    /* ignore */
   }
+}
+
+function readContentLength(response) {
+  try {
+    const headers = response && response.headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const raw = headers.get('content-length');
+    if (raw === null || raw === undefined || raw === '') return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Читает тело ответа с жёстким лимитом байт и под тем же дедлайном, что и
+ * запрос. Возвращает { ok, tooLarge, text } либо { ok, tooLarge, payload } для
+ * заглушек без потока. Бросает AbortError по таймауту.
+ */
+async function readBodyCapped(response, deadline, maxBytes) {
+  const limit = Number(maxBytes) > 0 ? Number(maxBytes) : MAX_PROBE_BYTES;
+  const declared = readContentLength(response);
+  if (declared !== null && declared > limit) {
+    discardResponseBody(response);
+    return { ok: false, tooLarge: true, text: '' };
+  }
+  const body = response && response.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    const cancelReader = () => {
+      try {
+        Promise.resolve(reader.cancel()).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), deadline.aborted]);
+        if (done) break;
+        const chunk = Buffer.from(value instanceof Uint8Array ? value : Buffer.from(value || []));
+        total += chunk.length;
+        if (total > limit) {
+          cancelReader();
+          return { ok: false, tooLarge: true, text: '' };
+        }
+        chunks.push(chunk);
+      }
+    } catch (error) {
+      cancelReader();
+      throw error;
+    }
+    return { ok: true, tooLarge: false, text: Buffer.concat(chunks).toString('utf8') };
+  }
+  if (response && typeof response.text === 'function') {
+    const pending = Promise.resolve().then(() => response.text());
+    pending.catch(() => {});
+    const raw = await Promise.race([pending, deadline.aborted]);
+    const text = typeof raw === 'string' ? raw : '';
+    if (Buffer.byteLength(text, 'utf8') > limit) return { ok: false, tooLarge: true, text: '' };
+    return { ok: true, tooLarge: false, text };
+  }
+  if (response && typeof response.json === 'function') {
+    const pending = Promise.resolve().then(() => response.json());
+    pending.catch(() => {});
+    const payload = await Promise.race([pending, deadline.aborted]);
+    return { ok: true, tooLarge: false, payload };
+  }
+  return { ok: true, tooLarge: false, text: '' };
+}
+
+// Проверяет, что слушающий 127.0.0.1:<port> процесс — это LiteLLM-прокси
+// именно этого профиля (python/uvicorn/litellm с --config "<profile>\config.yaml").
+// Возвращает 'OK' | 'FOREIGN' | 'NONE' | 'UNKNOWN' | 'UNSUPPORTED'.
+const OWNER_CHECK_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  '$port = 0',
+  '[void][int]::TryParse($env:TR_PROXY_PORT, [ref]$port)',
+  '$profileDir = $env:TR_PROXY_PROFILE_DIR',
+  "if ($port -le 0 -or -not $profileDir) { 'UNKNOWN'; exit 0 }",
+  "$needle = $profileDir.TrimEnd('\\') + '\\'",
+  "$configRegex = '(?i)--config(?:=|\\s+)\"?' + [regex]::Escape($needle + 'config.yaml') + '\"?(?=\\s|$)'",
+  "$proxyImages = @('python.exe', 'pythonw.exe', 'litellm.exe', 'litellm-proxy.exe', 'uvicorn.exe', 'uv.exe')",
+  "$conns = @(Get-NetTCPConnection -LocalPort $port -State Listen | Where-Object { @('127.0.0.1', '0.0.0.0', '::1', '::') -contains [string]$_.LocalAddress })",
+  '$pids = @($conns | Select-Object -ExpandProperty OwningProcess -Unique)',
+  "if ($pids.Count -eq 0) { 'NONE'; exit 0 }",
+  'foreach ($procId in $pids) {',
+  '  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue',
+  "  if (-not $p -or -not ($proxyImages -contains ([string]$p.Name).ToLowerInvariant()) -or -not $p.CommandLine -or -not [regex]::IsMatch($p.CommandLine, $configRegex)) { 'FOREIGN'; exit 0 }",
+  '}',
+  "'OK'",
+  'exit 0',
+].join('\n');
+
+function verifyProfileProxyOwner(port, profileDir, options = {}) {
+  const { platform = process.platform, env = process.env, spawnFn = spawn, timeoutMs = OWNER_CHECK_TIMEOUT_MS } = options;
+  let safePort;
+  try {
+    safePort = assertPort(port);
+  } catch {
+    return Promise.resolve('UNKNOWN');
+  }
+  const dir = typeof profileDir === 'string' && profileDir.trim() ? path.resolve(profileDir) : '';
+  if (!dir || dir === path.parse(dir).root) return Promise.resolve('UNKNOWN');
+  if (platform !== 'win32') return Promise.resolve('UNSUPPORTED');
+  return new Promise((resolve) => {
+    let settled = false;
+    let child = null;
+    let timer = null;
+    let output = '';
+    const finish = (verdict) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(verdict);
+    };
+    try {
+      child = spawnFn(
+        powershellPath(env),
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', OWNER_CHECK_SCRIPT],
+        {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          env: { ...env, TR_PROXY_PORT: String(safePort), TR_PROXY_PROFILE_DIR: dir },
+        },
+      );
+    } catch {
+      finish('UNKNOWN');
+      return;
+    }
+    if (child && child.stdout && typeof child.stdout.on === 'function') {
+      child.stdout.on('data', (chunk) => {
+        if (output.length < 256) output += String(chunk || '');
+      });
+    }
+    timer = setTimeout(() => {
+      try {
+        if (child && typeof child.kill === 'function') child.kill();
+      } catch {
+        /* ignore */
+      }
+      finish('UNKNOWN');
+    }, timeoutMs);
+    if (child && typeof child.on === 'function') {
+      child.on('error', () => finish('UNKNOWN'));
+      child.on('close', () => {
+        const verdict = output.trim().toUpperCase();
+        if (verdict === 'OK' || verdict === 'FOREIGN' || verdict === 'NONE') finish(verdict);
+        else finish('UNKNOWN');
+      });
+    } else {
+      finish('UNKNOWN');
+    }
+  });
 }
 
 /**
  * Проверяет /health/liveliness и (если задан masterKey) /v1/models с
  * Authorization: Bearer <masterKey>. Только 127.0.0.1, без редиректов.
+ * Если задан profileDir, перед отправкой мастер-ключа проверяется, что
+ * слушающий порт процесс — собственный прокси этого профиля
+ * (verifyProfileProxyOwner); иначе ключ не отправляется и код FOREIGN_LISTENER.
+ * Тело ответа читается с лимитом maxBytes и под тем же дедлайном, что и запрос.
  */
-async function probeProxy({ port, masterKey, fetchImpl = globalThis.fetch, timeoutMs = 3000, probeFn } = {}) {
+async function probeProxy({
+  port,
+  masterKey,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 3000,
+  probeFn,
+  profileDir,
+  verifyOwner,
+  maxBytes = MAX_PROBE_BYTES,
+} = {}) {
   if (typeof probeFn === 'function') {
     return probeFn({ port, masterKey, timeoutMs });
   }
@@ -125,9 +346,16 @@ async function probeProxy({ port, masterKey, fetchImpl = globalThis.fetch, timeo
     return result;
   }
   const common = { method: 'GET', redirect: 'error', credentials: 'omit', headers: { Accept: 'application/json' } };
+
+  const healthDeadline = makeDeadline(timeoutMs);
   try {
-    const health = await fetchWithTimeout(fetchImpl, `${base}/health/liveliness`, common, timeoutMs);
+    const pending = Promise.resolve().then(() =>
+      fetchImpl(`${base}/health/liveliness`, { ...common, signal: healthDeadline.signal }),
+    );
+    pending.catch(() => {});
+    const health = await Promise.race([pending, healthDeadline.aborted]);
     result.httpStatus = health.status;
+    discardResponseBody(health);
     if (!health.ok) {
       result.code = 'HTTP_ERROR';
       return result;
@@ -136,32 +364,72 @@ async function probeProxy({ port, masterKey, fetchImpl = globalThis.fetch, timeo
   } catch (error) {
     result.code = error && error.name === 'AbortError' ? 'TIMEOUT' : 'NOT_RUNNING';
     return result;
+  } finally {
+    healthDeadline.cancel();
   }
+
   if (typeof masterKey !== 'string' || masterKey.length === 0) {
     result.code = 'NO_KEY';
     return result;
   }
+
+  if (profileDir) {
+    const checkOwner = typeof verifyOwner === 'function' ? verifyOwner : verifyProfileProxyOwner;
+    let owner = 'UNKNOWN';
+    try {
+      const verdict = await checkOwner(port, profileDir);
+      owner = typeof verdict === 'string' ? verdict.trim().toUpperCase() : 'UNKNOWN';
+    } catch {
+      owner = 'UNKNOWN';
+    }
+    if (owner !== 'OK') {
+      result.code = 'FOREIGN_LISTENER';
+      return result;
+    }
+  }
+
+  const modelsDeadline = makeDeadline(timeoutMs);
   try {
-    const models = await fetchWithTimeout(
-      fetchImpl,
-      `${base}/v1/models`,
-      { ...common, headers: { Accept: 'application/json', Authorization: `Bearer ${masterKey}` } },
-      timeoutMs,
+    const pending = Promise.resolve().then(() =>
+      fetchImpl(`${base}/v1/models`, {
+        ...common,
+        headers: { Accept: 'application/json', Authorization: `Bearer ${masterKey}` },
+        signal: modelsDeadline.signal,
+      }),
     );
+    pending.catch(() => {});
+    const models = await Promise.race([pending, modelsDeadline.aborted]);
     result.httpStatus = models.status;
     if (models.status === 401 || models.status === 403) {
+      discardResponseBody(models);
       result.code = 'MASTER_KEY_MISMATCH';
       return result;
     }
     if (!models.ok) {
+      discardResponseBody(models);
       result.code = 'HTTP_ERROR';
       return result;
     }
-    let payload = null;
+    let read;
     try {
-      payload = await models.json();
-    } catch {
-      payload = null;
+      read = await readBodyCapped(models, modelsDeadline, maxBytes);
+    } catch (error) {
+      result.code = error && error.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK';
+      return result;
+    }
+    if (!read.ok) {
+      result.code = 'BAD_RESPONSE';
+      return result;
+    }
+    let payload = null;
+    if (Object.prototype.hasOwnProperty.call(read, 'payload')) {
+      payload = read.payload;
+    } else {
+      try {
+        payload = JSON.parse(read.text);
+      } catch {
+        payload = null;
+      }
     }
     if (!payload || !Array.isArray(payload.data)) {
       result.code = 'BAD_RESPONSE';
@@ -174,6 +442,8 @@ async function probeProxy({ port, masterKey, fetchImpl = globalThis.fetch, timeo
   } catch (error) {
     result.code = error && error.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK';
     return result;
+  } finally {
+    modelsDeadline.cancel();
   }
 }
 
@@ -188,13 +458,18 @@ async function probeProxy({ port, masterKey, fetchImpl = globalThis.fetch, timeo
 async function diagnoseProxyStatus({
   port,
   masterKey,
+  profileDir,
+  verifyOwner,
   fetchImpl,
   timeoutMs = 3000,
   isPortListening = checkPortListening,
   probeFn,
 } = {}) {
   assertPort(port);
-  const probe = await probeProxy({ port, masterKey, fetchImpl, timeoutMs, probeFn });
+  const probe = await probeProxy({ port, masterKey, profileDir, verifyOwner, fetchImpl, timeoutMs, probeFn });
+  if (probe.healthOk && probe.code === 'FOREIGN_LISTENER') {
+    return { ...probe, state: 'foreign', code: 'FOREIGN_LISTENER', port };
+  }
   if (probe.healthOk && probe.modelsOk) {
     return { ...probe, state: 'running', code: 'OK', port };
   }
@@ -212,36 +487,58 @@ async function diagnoseProxyStatus({
   return { ...probe, state: 'stopped', code: 'NOT_RUNNING', port };
 }
 
+function readTailBytes(file, maxBytes, readFileSync = fs.readFileSync) {
+  let size = null;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    size = null;
+  }
+  if (size !== null && size > maxBytes) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buffer = Buffer.alloc(maxBytes);
+      const bytesRead = fs.readSync(fd, buffer, 0, maxBytes, size - maxBytes);
+      return buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const buffer = readFileSync(file);
+  return Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer || '');
+}
+
 function tailLog(profileDir, { maxLines = 40, maxBytes = 65536, readFileSync = fs.readFileSync } = {}) {
   let raw = '';
   try {
-    const buffer = readFileSync(path.join(path.resolve(profileDir), LOG_FILE));
-    const text = Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer || '');
-    raw = text.length > maxBytes ? text.slice(text.length - maxBytes) : text;
+    const limit = Number(maxBytes) > 0 ? Number(maxBytes) : 65536;
+    raw = readTailBytes(path.join(path.resolve(profileDir), LOG_FILE), limit, readFileSync);
   } catch {
     return { exists: false, text: '' };
   }
   const lines = raw.replace(ANSI_RE, '').replace(/\r\n?/g, '\n').split('\n');
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
   const tail = lines.slice(Math.max(0, lines.length - maxLines)).join('\n');
-  return { exists: true, text: maskSecrets(tail) };
+  return { exists: true, text: maskSecrets(maskHome(tail, os.homedir())) };
 }
 
-// Останавливает только процессы этого профиля: python запускается с
-// `--config "<профиль>\config.yaml"`, поэтому в командной строке есть путь к
-// папке профиля. Остальные LiteLLM-прокси (другие профили) не затрагиваются.
+// Останавливает только процессы LiteLLM-прокси этого профиля: прокси
+// запускается с `--config "<профиль>\config.yaml"`. Claude Code с
+// `--settings "<профиль>\settings.<slug>.json"`, терминалы и любые другие
+// процессы, лишь упоминающие папку профиля, не затрагиваются.
 const STOP_PROFILE_PROXY_SCRIPT = [
   "$ErrorActionPreference = 'SilentlyContinue'",
   '$profileDir = $env:TR_STOP_PROFILE_DIR',
   'if (-not $profileDir) { exit 0 }',
   "$needle = $profileDir.TrimEnd('\\') + '\\'",
+  "$configRegex = '(?i)--config(?:=|\\s+)\"?' + [regex]::Escape($needle + 'config.yaml') + '\"?(?=\\s|$)'",
+  "$proxyImages = @('python.exe', 'pythonw.exe', 'litellm.exe', 'litellm-proxy.exe', 'uvicorn.exe', 'uv.exe')",
   '$self = $PID',
   'for ($attempt = 0; $attempt -lt 5; $attempt++) {',
   '  $procs = @(Get-CimInstance Win32_Process | Where-Object {',
-  '    $_.ProcessId -ne $self -and (',
-  '      ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase)) -or',
-  '      ($_.CommandLine -and $_.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
-  '    )',
+  '    $_.ProcessId -ne $self -and $_.CommandLine -and',
+  "    ($proxyImages -contains ([string]$_.Name).ToLowerInvariant()) -and",
+  '    [regex]::IsMatch($_.CommandLine, $configRegex)',
   '  })',
   '  if ($procs.Count -eq 0) { break }',
   '  foreach ($p in $procs) { & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null }',
@@ -254,6 +551,8 @@ function stopProfileProxyProcesses(profileDir, options = {}) {
   const { platform = process.platform, env = process.env, spawnFn = spawn, timeoutMs = 20000 } = options;
   const dir = typeof profileDir === 'string' && profileDir.trim() ? path.resolve(profileDir) : '';
   if (platform !== 'win32' || !dir) return Promise.resolve({ stopped: true, skipped: true });
+  // Never scan/kill processes for a drive root or filesystem root.
+  if (dir === path.parse(dir).root) return Promise.resolve({ stopped: true, skipped: true });
   return new Promise((resolve) => {
     let settled = false;
     let child = null;
@@ -319,13 +618,33 @@ async function startProxy(options = {}) {
     spawnFn = spawn,
     fetchImpl = globalThis.fetch,
     probeFn,
+    verifyOwner,
+    // offset — размер proxy.log в байтах на момент старта: возвращаем только
+    // байты, дописанные запуском (не разрезая многобайтовые символы UTF-8).
+    // Читается ограниченный хвост нового участка (MAX_START_LOG_BYTES), а не
+    // весь файл целиком на каждом опросе.
     readLog = (dir, offset) => {
+      let fd = null;
       try {
-        const buffer = readFileSync(path.join(dir, LOG_FILE));
-        const text = Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer || '');
-        return offset > 0 && offset <= text.length ? text.slice(offset) : offset > 0 ? '' : text;
+        fd = fs.openSync(path.join(dir, LOG_FILE), 'r');
+        const size = fs.fstatSync(fd).size;
+        const from = offset > 0 && offset <= size ? offset : 0;
+        const start = Math.max(from, size - MAX_START_LOG_BYTES);
+        const length = size - start;
+        if (length <= 0) return '';
+        const buffer = Buffer.alloc(length);
+        const bytesRead = fs.readSync(fd, buffer, 0, length, start);
+        return buffer.subarray(0, bytesRead).toString('utf8');
       } catch {
         return '';
+      } finally {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            /* ignore */
+          }
+        }
       }
     },
     sleepFn = defaultSleep,
@@ -410,9 +729,12 @@ async function startProxy(options = {}) {
 
   const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 60000);
   for (;;) {
-    const probe = await probeProxy({ port: base, masterKey, fetchImpl, probeFn, timeoutMs: 1500 });
+    const probe = await probeProxy({ port: base, masterKey, profileDir: dir, verifyOwner, fetchImpl, probeFn, timeoutMs: 1500 });
     if (probe.healthOk && probe.modelsOk) return { ok: true, port: base };
     if (probe.healthOk && probe.code === 'MASTER_KEY_MISMATCH') return { ok: false, code: 'PORT_IN_USE' };
+    // Someone else is answering on this port: the master key was not sent and
+    // starting our own proxy on the same port cannot succeed.
+    if (probe.healthOk && probe.code === 'FOREIGN_LISTENER') return { ok: false, code: 'PORT_IN_USE' };
     let logText = '';
     try {
       const tail = readLog(dir, logOffset);
@@ -468,7 +790,9 @@ module.exports = {
   PROXY_HOST,
   LOG_FILE,
   LOG_MARKERS,
+  MAX_PROBE_BYTES,
   STOP_PROFILE_PROXY_SCRIPT,
+  OWNER_CHECK_SCRIPT,
   assertPort,
   proxyBaseUrl,
   parseEnvText,
@@ -476,6 +800,7 @@ module.exports = {
   checkPortListening,
   probeProxy,
   diagnoseProxyStatus,
+  verifyProfileProxyOwner,
   tailLog,
   detectLogFailure,
   stopProfileProxyProcesses,

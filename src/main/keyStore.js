@@ -41,11 +41,17 @@ function createKeyStore({ userDataDir, safeStorage }) {
     }
   }
 
+  /**
+   * Removes the stored credentials file and verifies it is gone. Returns true
+   * only when no credentials file remains on disk, so callers never report a
+   * successful "forget" while the encrypted key is still there.
+   */
   function clear() {
     try {
       if (fs.existsSync(file)) fs.unlinkSync(file);
+      return !fs.existsSync(file);
     } catch {
-      /* best effort */
+      return false;
     }
   }
 

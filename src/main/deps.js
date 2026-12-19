@@ -32,22 +32,22 @@ const UV_INSTALL_SCRIPT =
 // proxy started by an earlier profile may still be running from that venv.
 // On Windows the running Python keeps `...\uv\tools\litellm` locked, so uv
 // fails with "failed to remove directory ...: Access is denied. (os error 5)"
-// and leaves a half-removed environment behind. Stop only processes that live
-// in / reference this exact tool directory; unrelated litellm.exe processes
-// are left alone. The path travels via an environment variable, never through
-// the command line.
+// and leaves a half-removed environment behind. Stop only Python/LiteLLM
+// processes whose executable lives inside this exact tool directory; unrelated
+// processes that merely mention the path on their command line are left alone.
+// The path travels via an environment variable, never through the command line.
 const STOP_LITELLM_PROCESSES_SCRIPT = [
   "$ErrorActionPreference = 'SilentlyContinue'",
   '$toolDir = $env:TR_STOP_TOOL_DIR',
   'if (-not $toolDir) { exit 0 }',
   "$needle = $toolDir.TrimEnd('\\') + '\\'",
   '$self = $PID',
+  "$toolImages = @('python.exe', 'pythonw.exe', 'litellm.exe', 'litellm-proxy.exe', 'uvicorn.exe')",
   'for ($attempt = 0; $attempt -lt 5; $attempt++) {',
   '  $procs = @(Get-CimInstance Win32_Process | Where-Object {',
-  '    $_.ProcessId -ne $self -and (',
-  '      ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase)) -or',
-  '      ($_.CommandLine -and $_.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
-  '    )',
+  '    $_.ProcessId -ne $self -and $_.ExecutablePath -and',
+  '    ($toolImages -contains ([string]$_.Name).ToLowerInvariant()) -and',
+  '    $_.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase)',
   '  })',
   '  if ($procs.Count -eq 0) { break }',
   '  foreach ($p in $procs) { & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null }',
@@ -63,10 +63,41 @@ const TIMEOUTS = {
 };
 
 function defaultWhich(names) {
-  const finder = process.platform === 'win32' ? 'where.exe' : 'which';
+  if (process.platform === 'win32') {
+    // Resolve on PATH in-process instead of parsing where.exe output: where.exe
+    // prints in the OEM code page (CP866 on Russian Windows), which corrupts
+    // non-ASCII paths when decoded as UTF-8, and it also searches the current
+    // directory first. Only absolute PATH entries are considered.
+    const rawPath = process.env.PATH || process.env.Path || '';
+    const dirs = [];
+    for (const entry of rawPath.split(path.delimiter)) {
+      const dir = entry.trim().replace(/^"(.*)"$/, '$1');
+      if (!dir || !path.isAbsolute(dir) || /^[\\/]{2}[?.][\\/]/.test(dir)) continue;
+      if (!dirs.includes(dir)) dirs.push(dir);
+    }
+    const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+      .split(';')
+      .map((ext) => ext.trim())
+      .filter(Boolean);
+    for (const name of names) {
+      const hasExt = path.extname(name) !== '';
+      for (const dir of dirs) {
+        const candidates = [path.join(dir, name)];
+        if (!hasExt) for (const ext of exts) candidates.push(path.join(dir, name + ext));
+        for (const candidate of candidates) {
+          try {
+            if (fs.statSync(candidate).isFile()) return candidate;
+          } catch {
+            /* not here */
+          }
+        }
+      }
+    }
+    return null;
+  }
   for (const name of names) {
     try {
-      const out = execFileSync(finder, [name], {
+      const out = execFileSync('which', [name], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
         timeout: 3000,
@@ -228,7 +259,11 @@ function detectDependencies(options = {}) {
   if (win && localAppData) {
     uvCandidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'uv.exe'));
   }
-  uvCandidates.push(which(win ? ['uv.exe', 'uv.cmd', 'uv'] : ['uv']));
+  // .cmd/.bat wrappers cannot be spawned without a shell (Node rejects them
+  // with EINVAL) and their contents contain cmd metacharacters, so only a real
+  // uv.exe is accepted; the app then installs its own uv.exe instead of
+  // reporting a unusable wrapper as present.
+  uvCandidates.push(which(win ? ['uv.exe'] : ['uv']));
   const uvPath = firstExisting(uvCandidates, exists);
 
   return {
@@ -283,6 +318,7 @@ function stopLitellmToolProcesses(toolDir, options = {}) {
     env = process.env,
     spawnFn = spawn,
     timeoutMs = 20000,
+    killTree = terminateProcessTree,
   } = options;
   if (platform !== 'win32' || !toolDir) return Promise.resolve({ stopped: true });
   return new Promise((resolve) => {
@@ -310,12 +346,21 @@ function stopLitellmToolProcesses(toolDir, options = {}) {
       return;
     }
     timer = setTimeout(() => {
+      let killing;
       try {
-        if (child && typeof child.kill === 'function') child.kill();
+        killing = Promise.resolve(killTree(child, { env }));
       } catch {
-        /* ignore */
+        killing = Promise.reject(new Error('kill failed'));
       }
-      finish({ stopped: false });
+      killing
+        .catch(() => {
+          try {
+            if (child && typeof child.kill === 'function') child.kill();
+          } catch {
+            /* ignore */
+          }
+        })
+        .then(() => finish({ stopped: false }));
     }, timeoutMs);
     if (typeof child.on === 'function') {
       child.on('error', () => finish({ stopped: false }));
@@ -345,7 +390,7 @@ function buildStepCommand(stepId, detection, { platform = process.platform, env 
   }
   if (stepId === 'litellm') {
     const uvPath = detection && detection.uv && detection.uv.found ? detection.uv.path : '';
-    if (!uvPath) return null;
+    if (!uvPath || /\.(cmd|bat)$/i.test(uvPath)) return null;
     return {
       command: uvPath,
       // --force is required so a stale/broken uv tool environment is replaced
@@ -367,18 +412,111 @@ function buildStepCommand(stepId, detection, { platform = process.platform, env 
   return null;
 }
 
+/**
+ * Terminates a child process together with its descendants. On Windows
+ * `child.kill()` only terminates the direct process, so an installer
+ * (PowerShell, uv, pip, ...) can leave downloaders or build processes
+ * running after a timeout. `taskkill /T /F` ends the whole tree; the returned
+ * promise settles when taskkill finishes (or after a safety timeout), not
+ * before, so callers do not resolve while the tree is still alive.
+ */
+function terminateProcessTree(child, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    spawnFn = spawn,
+    timeoutMs = 8000,
+    taskkillPath = path.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32', 'taskkill.exe'),
+  } = options;
+  return new Promise((resolve) => {
+    let settled = false;
+    let killer = null;
+    let timer = null;
+    const finish = (method) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(method);
+    };
+    const fallback = () => {
+      try {
+        if (child && typeof child.kill === 'function') child.kill();
+      } catch {
+        /* ignore */
+      }
+    };
+    if (platform !== 'win32') {
+      fallback();
+      finish('kill');
+      return;
+    }
+    const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : 0;
+    if (!pid) {
+      // No live pid (already exited or a test double): direct kill is all we can do.
+      fallback();
+      finish('kill');
+      return;
+    }
+    timer = setTimeout(() => {
+      fallback();
+      try {
+        if (killer && typeof killer.kill === 'function') killer.kill();
+      } catch {
+        /* ignore */
+      }
+      finish('timeout');
+    }, timeoutMs);
+    try {
+      killer = spawnFn(taskkillPath, ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        env,
+      });
+    } catch {
+      fallback();
+      finish('error');
+      return;
+    }
+    if (!killer || typeof killer.on !== 'function') {
+      // Synchronous test double: no events to wait for.
+      fallback();
+      finish('spawned');
+      return;
+    }
+    killer.on('error', () => {
+      fallback();
+      finish('error');
+    });
+    killer.on('close', (code) => {
+      // taskkill exits non-zero when the process disappeared in the meantime;
+      // make sure the direct child is gone in that case too.
+      if (code !== 0) fallback();
+      finish('taskkill');
+    });
+  });
+}
+
 function runCommandProcess(command, args, options = {}) {
-  const { timeoutMs = 10 * 60 * 1000, spawnFn = spawn, env = process.env } = options;
+  const {
+    timeoutMs = 10 * 60 * 1000,
+    spawnFn = spawn,
+    env = process.env,
+    killTree = terminateProcessTree,
+    killWaitMs = 2000,
+  } = options;
   return new Promise((resolve) => {
     let settled = false;
     let output = '';
     let timer = null;
+    let killTimer = null;
+    let timedOut = false;
     let child = null;
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       resolve(result);
     };
 
@@ -394,12 +532,29 @@ function runCommandProcess(command, args, options = {}) {
     }
 
     timer = setTimeout(() => {
+      if (timedOut) return;
+      timedOut = true;
+      const complete = () => finish({ ok: false, code: 'TIMEOUT', output });
+      let killing;
       try {
-        if (child && typeof child.kill === 'function') child.kill();
+        killing = Promise.resolve(killTree(child, { env }));
       } catch {
-        /* ignore */
+        killing = Promise.reject(new Error('kill failed'));
       }
-      finish({ ok: false, code: 'TIMEOUT', output });
+      killing
+        .catch(() => {
+          try {
+            if (child && typeof child.kill === 'function') child.kill();
+          } catch {
+            /* ignore */
+          }
+        })
+        .then(() => {
+          if (settled) return;
+          // Wait a little for the child to close so the remaining output is
+          // collected, but never let a stuck handle block the installer.
+          killTimer = setTimeout(complete, killWaitMs);
+        });
     }, timeoutMs);
 
     const collect = (chunk) => {
@@ -409,7 +564,13 @@ function runCommandProcess(command, args, options = {}) {
     if (child.stderr && typeof child.stderr.on === 'function') child.stderr.on('data', collect);
     if (typeof child.on === 'function') {
       child.on('error', () => finish({ ok: false, code: 'SPAWN_FAILED', output }));
-      child.on('close', (code) => finish({ ok: code === 0, code: code === 0 ? 'OK' : `EXIT_${code}`, output }));
+      child.on('close', (code) => {
+        if (timedOut) {
+          finish({ ok: false, code: 'TIMEOUT', output });
+          return;
+        }
+        finish({ ok: code === 0, code: code === 0 ? 'OK' : `EXIT_${code}`, output });
+      });
     }
   });
 }
@@ -634,11 +795,13 @@ module.exports = {
   CLAUDE_INSTALL_SCRIPT,
   UV_INSTALL_SCRIPT,
   STOP_LITELLM_PROCESSES_SCRIPT,
+  defaultWhich,
   detectDependencies,
   planDependencySteps,
   litellmToolDirFromEnvironment,
   stopLitellmToolProcesses,
   buildStepCommand,
+  terminateProcessTree,
   runCommandProcess,
   ensureDependencies,
   powershellPath,

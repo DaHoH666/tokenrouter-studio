@@ -196,10 +196,21 @@
       if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
     }
 
+    function pauseTimer() {
+      clearAuto();
+      if (startedAt) {
+        remaining = Math.max(remaining - (Date.now() - startedAt), 0);
+        startedAt = 0;
+      }
+    }
+
     function schedule() {
       clearAuto();
       if (reduceMotion) return;
       if (paused || hovering || focused || !inView) {
+        // Pausing for any reason must bank the elapsed time, otherwise the
+        // countdown restarts in full after every hover/focus/scroll pause.
+        pauseTimer();
         gallery.classList.add('is-paused');
         return;
       }
@@ -213,11 +224,7 @@
 
     function hold() {
       if (!paused) return;
-      clearAuto();
-      if (startedAt) {
-        remaining = Math.max(remaining - (Date.now() - startedAt), 0);
-        startedAt = 0;
-      }
+      pauseTimer();
       gallery.classList.add('is-paused');
     }
 

@@ -8,27 +8,17 @@ const SHORTCUT_MARKER = '(TokenRouter Studio)';
 const REGISTRY_VERSION = 1;
 const REGISTRY_FILE = 'installations.json';
 
+const DEVICE_PREFIX_RE = /^[\\/]{2}[?.][\\/]/;
+const PROFILE_DIR_NAME_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}$/;
+
 function normCase(value, platform) {
   const text = String(value);
   return platform === 'win32' ? text.toLowerCase() : text;
 }
 
-function isSameOrInside(parent, child, platform = process.platform) {
-  if (!parent || !child) return false;
-  const p = normCase(path.resolve(parent), platform);
-  const c = normCase(path.resolve(child), platform);
-  if (p === c) return true;
-  const prefix = p.endsWith(path.sep) ? p : p + path.sep;
-  return c.startsWith(prefix);
-}
-
-function pathDepth(target) {
-  const resolved = path.resolve(target);
-  const root = path.parse(resolved).root;
-  return resolved
-    .slice(root.length)
-    .split(/[\\/]+/)
-    .filter(Boolean).length;
+function resolverFor(platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
 }
 
 function hasControlChars(value) {
@@ -36,26 +26,202 @@ function hasControlChars(value) {
 }
 
 /**
+ * Windows silently strips trailing dots and spaces from path components, so
+ * `C:\dir\profile.` and `C:\dir\profile ` alias `C:\dir\profile`. Any such
+ * component is rejected instead of being guessed at.
+ */
+function hasAmbiguousWindowsSegment(value) {
+  for (const part of String(value).split(/[\\/]+/)) {
+    if (!part || part === '.' || part === '..') continue;
+    if (/[. ]$/.test(part)) return true;
+  }
+  return false;
+}
+
+function defaultRealpath(target) {
+  try {
+    return fs.realpathSync.native(target);
+  } catch {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return '';
+    }
+  }
+}
+
+/**
+ * Resolves `target` to a canonical absolute path: device-namespace prefixes
+ * (`\\?\`, `\\.\`), control characters and empty input are rejected (returns
+ * ''). Symlinks, junctions, 8.3 short names and letter case are resolved by
+ * walking up to the nearest existing ancestor, so non-existent paths are still
+ * compared against their real parent.
+ */
+function canonicalize(target, platform = process.platform, realpath = defaultRealpath) {
+  if (typeof target !== 'string' || target.trim() === '') return '';
+  if (hasControlChars(target)) return '';
+  const resolver = resolverFor(platform);
+  const trimmed = target.trim();
+  if (platform === 'win32' && DEVICE_PREFIX_RE.test(trimmed)) return '';
+  // Checked on the raw value: trimming would silently turn "...\name " into "...\name".
+  if (platform === 'win32' && hasAmbiguousWindowsSegment(target)) return '';
+  let resolved;
+  try {
+    resolved = resolver.resolve(trimmed);
+  } catch {
+    return '';
+  }
+  if (platform === 'win32' && (DEVICE_PREFIX_RE.test(resolved) || /^[\\/]{2}/.test(resolved))) return '';
+  if (platform === 'win32' && hasAmbiguousWindowsSegment(resolved)) return '';
+  // A canonical path must survive `resolve()` unchanged: no `.`/`..` parts and
+  // no trailing dots/spaces that Windows would reinterpret.
+  const roundTrip = (candidate) => {
+    if (typeof candidate !== 'string' || !candidate) return '';
+    if (platform === 'win32') {
+      if (DEVICE_PREFIX_RE.test(candidate) || /^[\\/]{2}/.test(candidate)) return '';
+      if (hasAmbiguousWindowsSegment(candidate)) return '';
+    }
+    let normalized;
+    try {
+      normalized = resolver.resolve(candidate);
+    } catch {
+      return '';
+    }
+    return normalized === candidate ? candidate : '';
+  };
+  const tail = [];
+  let current = resolved;
+  for (let i = 0; i < 128; i++) {
+    const real = realpath(current);
+    if (real) {
+      try {
+        return roundTrip(resolver.resolve(real, ...tail.reverse()));
+      } catch {
+        return '';
+      }
+    }
+    let parent;
+    let base;
+    try {
+      parent = resolver.dirname(current);
+      base = resolver.basename(current);
+    } catch {
+      return roundTrip(resolved);
+    }
+    if (!parent || parent === current) break;
+    if (base) {
+      if (platform === 'win32' && (base === '.' || base === '..' || /[. ]$/.test(base))) return '';
+      tail.push(base);
+    }
+    current = parent;
+  }
+  return roundTrip(resolved);
+}
+
+function pathKey(target, platform = process.platform, realpath = defaultRealpath) {
+  const canonical = canonicalize(target, platform, realpath);
+  return canonical ? normCase(canonical, platform) : '';
+}
+
+function isSameOrInside(parent, child, platform = process.platform, realpath = defaultRealpath) {
+  if (typeof parent !== 'string' || typeof child !== 'string') return false;
+  const p = pathKey(parent, platform, realpath);
+  const c = pathKey(child, platform, realpath);
+  if (!p || !c) return false;
+  if (p === c) return true;
+  const sep = platform === 'win32' ? '\\' : '/';
+  const prefix = p.endsWith(sep) ? p : p + sep;
+  return c.startsWith(prefix);
+}
+
+function pathDepth(target, platform = process.platform) {
+  const resolver = resolverFor(platform);
+  const resolved = resolver.resolve(target);
+  const root = resolver.parse(resolved).root;
+  return resolved
+    .slice(root.length)
+    .split(/[\\/]+/)
+    .filter(Boolean).length;
+}
+
+/**
  * Returns true when `target` is safe to delete: not a drive root, deep enough,
  * never the home directory or one of its ancestors, and never a protected path
- * (or an ancestor of one) such as the parent of userData.
+ * (or an ancestor of one) such as the parent of userData. Paths are
+ * canonicalized first so junctions, symlinks, 8.3 names and `\\?\` device
+ * prefixes cannot slip past the lexical checks.
  */
 function isSafeRemovalTarget(target, options = {}) {
-  const { homeDir = '', platform = process.platform, protectedPaths = [], minDepth = 2 } = options;
-  if (typeof target !== 'string' || target.trim() === '') return false;
-  if (hasControlChars(target)) return false;
-  const resolved = path.resolve(target);
-  if (resolved === path.parse(resolved).root) return false;
-  if (pathDepth(resolved) < minDepth) return false;
+  const { homeDir = '', platform = process.platform, protectedPaths = [], minDepth = 2, realpath = defaultRealpath } = options;
+  const canonical = canonicalize(target, platform, realpath);
+  if (!canonical) return false;
+  const resolver = resolverFor(platform);
+  const root = resolver.parse(canonical).root;
+  if (normCase(canonical, platform) === normCase(root, platform)) return false;
+  if (pathDepth(canonical, platform) < minDepth) return false;
   if (homeDir) {
     // Equal to home or an ancestor of home.
-    if (isSameOrInside(resolved, homeDir, platform)) return false;
+    if (isSameOrInside(canonical, homeDir, platform, realpath)) return false;
   }
   for (const guarded of protectedPaths) {
     if (!guarded) continue;
     // Target equals or contains a protected path.
-    if (isSameOrInside(resolved, guarded, platform)) return false;
+    if (isSameOrInside(canonical, guarded, platform, realpath)) return false;
   }
+  return true;
+}
+
+/**
+ * True when `dir` really is a profile folder created by TokenRouter Studio:
+ * its name is a sanitized slug, it contains `settings.<slug>.json` and a
+ * matching launcher, and the settings describe a valid model. Used before a
+ * path taken from the install registry or a desktop shortcut is deleted or
+ * trusted as a launch target.
+ */
+function isVerifiedProfileDir(dir, options = {}) {
+  const {
+    platform = process.platform,
+    statSync = (p) => fs.statSync(p),
+    readdirSync = (p) => fs.readdirSync(p),
+    readFileSync = (p, enc) => fs.readFileSync(p, enc),
+    expectedModelId = '',
+  } = options;
+  const canonical = canonicalize(dir, platform);
+  if (!canonical) return false;
+  const resolver = resolverFor(platform);
+  const slug = resolver.basename(canonical);
+  if (!PROFILE_DIR_NAME_RE.test(slug)) return false;
+  let stat;
+  try {
+    stat = statSync(canonical);
+  } catch {
+    return false;
+  }
+  if (!stat || typeof stat.isDirectory !== 'function' || !stat.isDirectory()) return false;
+  let entries;
+  try {
+    entries = readdirSync(canonical);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(entries)) return false;
+  const names = new Set(entries);
+  if (!names.has(`settings.${slug}.json`)) return false;
+  if (!names.has(`launch-${slug}.cmd`) && !names.has(`launch-${slug}.sh`)) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(resolver.join(canonical, `settings.${slug}.json`), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const env = parsed.env;
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return false;
+  const modelId = env.ANTHROPIC_MODEL;
+  if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId) || modelId.includes('..')) return false;
+  if (typeof env.ANTHROPIC_BASE_URL !== 'string' || !env.ANTHROPIC_BASE_URL) return false;
+  if (parsed.model !== modelId) return false;
+  if (typeof expectedModelId === 'string' && expectedModelId && modelId !== expectedModelId) return false;
   return true;
 }
 
@@ -68,19 +234,107 @@ function sanitizeEntryMeta(entry) {
   return { mode, port, slug };
 }
 
+const TRACKED_COMPONENTS = ['claude', 'uv', 'litellm'];
+
+/**
+ * Records which external tools the app installed itself. Older registry files
+ * have no provenance, so every component defaults to false: pre-existing
+ * Claude Code / uv / LiteLLM installations are then left untouched.
+ */
+function sanitizeInstalledByApp(raw) {
+  const result = {};
+  for (const component of TRACKED_COMPONENTS) {
+    result[component] = Boolean(raw && typeof raw === 'object' && raw[component] === true);
+  }
+  return result;
+}
+
+const REGISTRY_PATH_MAX_LENGTH = 2048;
+const LAUNCH_FILE_RE = /^launch-[a-z0-9][a-z0-9-]{0,47}\.(?:cmd|sh)$/i;
+const SHORTCUT_FILE_RE = /\.lnk$/i;
+
+/**
+ * Registry paths are internal state: only canonical absolute paths without
+ * device prefixes, UNC shares, `.`/`..` segments, trailing dots/spaces or
+ * control characters are accepted. Anything else (e.g. from a tampered
+ * installations.json) makes the whole entry invalid.
+ */
+function sanitizeRegistryPath(value) {
+  if (typeof value !== 'string' || !value || value.trim() !== value) return '';
+  if (value.length > REGISTRY_PATH_MAX_LENGTH) return '';
+  if (hasControlChars(value)) return '';
+  if (DEVICE_PREFIX_RE.test(value) || /^[\\/]{2}/.test(value)) return '';
+  if (/(^|[\\/])\.\.?([\\/]|$)/.test(value)) return '';
+  if (hasAmbiguousWindowsSegment(value)) return '';
+  if (!path.isAbsolute(value)) return '';
+  let resolved;
+  try {
+    resolved = path.resolve(value);
+  } catch {
+    return '';
+  }
+  return resolved === value ? resolved : '';
+}
+
+/** Returns '' when the optional field is absent, or null when it is invalid. */
+function sanitizeOptionalRegistryField(value, validate) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string') return null;
+  const cleaned = validate(value);
+  return cleaned ? cleaned : null;
+}
+
+function validateRegistryLaunchPath(value, dir) {
+  const launch = sanitizeRegistryPath(value);
+  if (!launch) return '';
+  if (!LAUNCH_FILE_RE.test(path.basename(launch))) return '';
+  if (normCase(path.dirname(launch), process.platform) !== normCase(dir, process.platform)) return '';
+  return launch;
+}
+
+function validateRegistryShortcutPath(value) {
+  const shortcut = sanitizeRegistryPath(value);
+  if (!shortcut) return '';
+  const name = path.basename(shortcut);
+  if (!SHORTCUT_FILE_RE.test(name) || name.replace(SHORTCUT_FILE_RE, '').trim() === '') return '';
+  if (pathDepth(shortcut, process.platform) < 2) return '';
+  return shortcut;
+}
+
+function validateRegistryModelId(value) {
+  if (!MODEL_ID_RE.test(value) || value.includes('..')) return '';
+  return value;
+}
+
+function sanitizeInstallEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const dir = sanitizeRegistryPath(entry.dir);
+  if (!dir) return null;
+  if (!PROFILE_DIR_NAME_RE.test(path.basename(dir))) return null;
+  if (pathDepth(dir, process.platform) < 2) return null;
+  const launchPath = sanitizeOptionalRegistryField(entry.launchPath, (value) => validateRegistryLaunchPath(value, dir));
+  const modelId = sanitizeOptionalRegistryField(entry.modelId, validateRegistryModelId);
+  const shortcutPath = sanitizeOptionalRegistryField(entry.shortcutPath, validateRegistryShortcutPath);
+  if (launchPath === null || modelId === null || shortcutPath === null) return null;
+  return {
+    dir,
+    launchPath,
+    modelId,
+    shortcutPath,
+    ...sanitizeEntryMeta(entry),
+  };
+}
+
 function sanitizeRegistry(raw) {
-  const result = { version: REGISTRY_VERSION, installs: [] };
+  const result = {
+    version: REGISTRY_VERSION,
+    installs: [],
+    installedByApp: sanitizeInstalledByApp(raw && raw.installedByApp),
+  };
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.installs)) return result;
   for (const entry of raw.installs) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (typeof entry.dir !== 'string' || entry.dir.trim() === '') continue;
-    result.installs.push({
-      dir: entry.dir,
-      launchPath: typeof entry.launchPath === 'string' ? entry.launchPath : '',
-      modelId: typeof entry.modelId === 'string' ? entry.modelId : '',
-      shortcutPath: typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '',
-      ...sanitizeEntryMeta(entry),
-    });
+    const install = sanitizeInstallEntry(entry);
+    if (install) result.installs.push(install);
   }
   return result;
 }
@@ -92,11 +346,13 @@ function sanitizeRegistry(raw) {
 function createInstallRegistry({ userDataDir }) {
   const file = path.join(userDataDir, REGISTRY_FILE);
 
+  const empty = () => ({ version: REGISTRY_VERSION, installs: [], installedByApp: sanitizeInstalledByApp(null) });
+
   function load() {
     try {
       return sanitizeRegistry(JSON.parse(fs.readFileSync(file, 'utf8')));
     } catch {
-      return { version: REGISTRY_VERSION, installs: [] };
+      return empty();
     }
   }
 
@@ -108,21 +364,23 @@ function createInstallRegistry({ userDataDir }) {
   }
 
   function addInstall(entry) {
-    if (!entry || typeof entry.dir !== 'string' || entry.dir.trim() === '') return false;
+    if (!entry || typeof entry !== 'object') return false;
     try {
+      const normalized = { ...entry };
+      if (typeof normalized.dir !== 'string' || normalized.dir.trim() === '') return false;
+      normalized.dir = path.resolve(normalized.dir);
+      for (const field of ['launchPath', 'shortcutPath']) {
+        if (typeof normalized[field] === 'string' && normalized[field].trim() !== '') {
+          normalized[field] = path.resolve(normalized[field]);
+        }
+      }
+      const install = sanitizeInstallEntry(normalized);
+      if (!install) return false;
       const data = load();
-      const dir = path.resolve(entry.dir);
-      const installs = data.installs.filter(
-        (item) => normCase(path.resolve(item.dir), process.platform) !== normCase(dir, process.platform),
-      );
-      installs.push({
-        dir,
-        launchPath: typeof entry.launchPath === 'string' ? entry.launchPath : '',
-        modelId: typeof entry.modelId === 'string' ? entry.modelId : '',
-        shortcutPath: typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '',
-        ...sanitizeEntryMeta(entry),
-      });
-      save({ version: REGISTRY_VERSION, installs });
+      const dirKey = normCase(install.dir, process.platform);
+      const installs = data.installs.filter((item) => normCase(item.dir, process.platform) !== dirKey);
+      installs.push(install);
+      save({ version: REGISTRY_VERSION, installs, installedByApp: data.installedByApp });
       return true;
     } catch {
       return false;
@@ -138,7 +396,7 @@ function createInstallRegistry({ userDataDir }) {
         (item) => normCase(path.resolve(item.dir), process.platform) !== key,
       );
       if (installs.length === data.installs.length) return false;
-      save({ version: REGISTRY_VERSION, installs });
+      save({ version: REGISTRY_VERSION, installs, installedByApp: data.installedByApp });
       return true;
     } catch {
       return false;
@@ -149,7 +407,24 @@ function createInstallRegistry({ userDataDir }) {
     return load().installs;
   }
 
-  return { file, load, addInstall, removeInstall, listInstalls };
+  function getInstalledByApp() {
+    return load().installedByApp;
+  }
+
+  function markInstalledByApp(component) {
+    if (!TRACKED_COMPONENTS.includes(component)) return false;
+    try {
+      const data = load();
+      if (data.installedByApp[component] === true) return true;
+      const installedByApp = { ...data.installedByApp, [component]: true };
+      save({ version: REGISTRY_VERSION, installs: data.installs, installedByApp });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return { file, load, addInstall, removeInstall, listInstalls, getInstalledByApp, markInstalledByApp };
 }
 
 function findInstall(installs, dir, platform = process.platform) {
@@ -186,6 +461,7 @@ function collectProfileRemovalPlan(entry, options = {}) {
     desktopDir = '',
     readShortcut,
     exists = fs.existsSync,
+    lstatSync = (target) => fs.lstatSync(target),
   } = options;
   const empty = {
     allowed: false,
@@ -203,6 +479,18 @@ function collectProfileRemovalPlan(entry, options = {}) {
   }
   if (hasControlChars(entry.dir)) return { ...empty, reason: 'UNSAFE_PATH' };
   const dirPath = path.resolve(entry.dir);
+  const canonicalDir = canonicalize(entry.dir, platform);
+  if (!canonicalDir) return { ...empty, dirPath, reason: 'UNSAFE_PATH' };
+  // Deleting through a symlink or NTFS junction would recursively remove the
+  // link target instead of a real profile folder.
+  let dirIsLink = false;
+  try {
+    const info = lstatSync(dirPath);
+    dirIsLink = Boolean(info && typeof info.isSymbolicLink === 'function' && info.isSymbolicLink());
+  } catch {
+    dirIsLink = false;
+  }
+  if (dirIsLink) return { ...empty, dirPath: canonicalDir, reason: 'UNSAFE_PATH' };
   const protectedPaths = [];
   if (userDataDir) protectedPaths.push(path.dirname(path.resolve(userDataDir)));
   if (defaultDataDir) protectedPaths.push(path.resolve(defaultDataDir));
@@ -221,12 +509,15 @@ function collectProfileRemovalPlan(entry, options = {}) {
     }
   };
   if (
-    !notInForbidden(dirPath) ||
-    !isSafeRemovalTarget(dirPath, { homeDir, platform, protectedPaths })
+    !notInForbidden(canonicalDir) ||
+    !isSafeRemovalTarget(canonicalDir, { homeDir, platform, protectedPaths })
   ) {
-    return { ...empty, dirPath, reason: 'UNSAFE_PATH' };
+    return { ...empty, dirPath: canonicalDir, reason: 'UNSAFE_PATH' };
   }
-  const dirExists = safeExists(dirPath);
+  const dirExists = safeExists(canonicalDir);
+  if (dirExists && !isVerifiedProfileDir(canonicalDir, { platform })) {
+    return { ...empty, dirPath: canonicalDir, dirExists: true, reason: 'UNVERIFIED_PROFILE' };
+  }
 
   const shortcutPath = typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '';
   let shortcutExists = safeExists(shortcutPath);
@@ -240,20 +531,22 @@ function collectProfileRemovalPlan(entry, options = {}) {
     desktopDir
   ) {
     const lnkResolved = path.resolve(shortcutPath);
-    shortcutSafe = isSameOrInside(desktopDir, lnkResolved, platform);
+    const lnkCanonical = canonicalize(lnkResolved, platform);
+    const desktopCanonical = canonicalize(desktopDir, platform);
+    shortcutSafe = Boolean(lnkCanonical && desktopCanonical) && isSameOrInside(desktopCanonical, lnkCanonical, platform);
     // The shortcut must be a direct child of the desktop folder.
     if (shortcutSafe) {
-      shortcutSafe = normCase(path.dirname(lnkResolved), platform) === normCase(path.resolve(desktopDir), platform);
+      shortcutSafe = normCase(path.dirname(lnkCanonical), platform) === normCase(desktopCanonical, platform);
     }
     if (shortcutSafe && shortcutExists && typeof readShortcut === 'function') {
       let tracked = null;
       try {
-        tracked = readShortcut(lnkResolved);
+        tracked = readShortcut(lnkCanonical);
       } catch {
         tracked = null;
       }
       if (tracked && typeof tracked.description === 'string' && tracked.description.includes(SHORTCUT_MARKER)) {
-        shortcut = lnkResolved;
+        shortcut = lnkCanonical;
       }
     }
   }
@@ -261,8 +554,8 @@ function collectProfileRemovalPlan(entry, options = {}) {
   return {
     allowed: true,
     reason: '',
-    dir: dirExists ? dirPath : '',
-    dirPath,
+    dir: dirExists ? canonicalDir : '',
+    dirPath: canonicalDir,
     dirExists,
     shortcut,
     shortcutPath,
@@ -370,14 +663,20 @@ function uvLayoutIsOnlyOurs({ uvDir, toolsDir, pythonDir, listFiles }) {
 }
 
 /**
- * Explicit paths for Claude Code, LiteLLM and their uv environment. These are
- * generated here (never taken from the renderer or a registry) and filtered
- * again for existence and safety by `collectUninstallPlan`.
+ * Explicit paths for Claude Code, LiteLLM and their uv environment, split by
+ * component (`claude`, `litellm`, `uv`) so the uninstaller can remove only the
+ * tools the app installed itself. `uvRoots` holds a whole `%APPDATA%\uv`
+ * folder when it contains nothing but the app's own LiteLLM/uv layout and may
+ * therefore be deleted as a single unit. These paths are generated here (never
+ * taken from the renderer or a registry) and filtered again for existence and
+ * safety by `collectUninstallPlan`.
  */
 function collectToolPaths({ homeDir, platform, appDataDir, localAppDataDir, listFiles }) {
   const claude = [];
   const litellm = [];
-  if (!homeDir) return { claude, litellm };
+  const uv = [];
+  const uvRoots = [];
+  if (!homeDir) return { claude, litellm, uv, uvRoots };
   const win = platform === 'win32';
   const home = path.resolve(homeDir);
   const localBin = path.join(home, '.local', 'bin');
@@ -394,10 +693,10 @@ function collectToolPaths({ homeDir, platform, appDataDir, localAppDataDir, list
     claude.push(path.join(path.resolve(localAppDataDir), 'claude-cli-nodejs'));
   }
 
-  const binNames = win
-    ? ['litellm.exe', 'litellm-proxy.exe', 'lite.exe', 'uv.exe', 'uvx.exe']
-    : ['litellm', 'litellm-proxy', 'lite', 'uv', 'uvx'];
-  for (const name of binNames) litellm.push(path.join(localBin, name));
+  const litellmBins = win ? ['litellm.exe', 'litellm-proxy.exe', 'lite.exe'] : ['litellm', 'litellm-proxy', 'lite'];
+  for (const name of litellmBins) litellm.push(path.join(localBin, name));
+  const uvBins = win ? ['uv.exe', 'uvx.exe'] : ['uv', 'uvx'];
+  for (const name of uvBins) uv.push(path.join(localBin, name));
   litellm.push(path.join(home, '.local', 'state', 'litellm-ds-cache'));
 
   if (win) {
@@ -406,24 +705,21 @@ function collectToolPaths({ homeDir, platform, appDataDir, localAppDataDir, list
       const uvDir = path.join(appData, 'uv');
       const toolsDir = path.join(uvDir, 'tools');
       const pythonDir = path.join(uvDir, 'python');
+      litellm.push(path.join(toolsDir, 'litellm'));
+      const pythons = listDirSafe(pythonDir, listFiles) || [];
+      for (const name of pythons) {
+        if (UV_PYTHON_PATTERN.test(name)) uv.push(path.join(pythonDir, name));
+      }
       if (typeof listFiles === 'function' && uvLayoutIsOnlyOurs({ uvDir, toolsDir, pythonDir, listFiles })) {
-        litellm.push(uvDir);
-      } else {
-        litellm.push(path.join(toolsDir, 'litellm'));
-        const pythons = listDirSafe(pythonDir, listFiles) || [];
-        for (const name of pythons) {
-          if (UV_PYTHON_PATTERN.test(name)) litellm.push(path.join(pythonDir, name));
-        }
+        uvRoots.push(uvDir);
       }
     }
     if (localAppDataDir) {
-      litellm.push(path.join(path.resolve(localAppDataDir), 'uv', 'cache'));
+      uv.push(path.join(path.resolve(localAppDataDir), 'uv', 'cache'));
     }
   } else {
-    litellm.push(
-      path.join(home, '.local', 'share', 'uv', 'tools', 'litellm'),
-      path.join(home, '.cache', 'uv'),
-    );
+    litellm.push(path.join(home, '.local', 'share', 'uv', 'tools', 'litellm'));
+    uv.push(path.join(home, '.cache', 'uv'));
   }
 
   // Existence is checked by the caller after the safety filters, so tests can
@@ -431,15 +727,18 @@ function collectToolPaths({ homeDir, platform, appDataDir, localAppDataDir, list
   return {
     claude: dedupePaths(claude, platform, true),
     litellm: dedupePaths(litellm, platform, true),
+    uv: dedupePaths(uv, platform, true),
+    uvRoots: dedupePaths(uvRoots, platform, true),
   };
 }
 
 /**
  * Builds the list of everything to delete on uninstall:
- * profile folders (default + custom), desktop shortcuts, Claude Code itself
- * (`~/.claude`, `~/.claude.json`, binary and caches), LiteLLM with its uv
- * environment, and — for packaged builds — the userData folder and the
- * portable executable.
+ * profile folders (default + custom), desktop shortcuts, and — only when the
+ * app installed them itself (see `installedByApp` provenance; passing
+ * `undefined` keeps the legacy unfiltered behaviour) — Claude Code and
+ * LiteLLM/uv, plus, for packaged builds, the userData folder and the portable
+ * executable.
  */
 function collectUninstallPlan(options = {}) {
   const {
@@ -451,6 +750,7 @@ function collectUninstallPlan(options = {}) {
     installs = [],
     isPackaged = false,
     portableExe = '',
+    installedByApp,
     readShortcut,
     listFiles,
     exists = fs.existsSync,
@@ -482,44 +782,119 @@ function collectUninstallPlan(options = {}) {
   };
 
   const profileCandidates = [];
-  if (defaultDataDir) profileCandidates.push(defaultDataDir);
+  if (defaultDataDir) profileCandidates.push({ path: defaultDataDir, trusted: true, source: 'default' });
 
-  const shortcutCandidates = [];
-  const managed = findManagedShortcuts({ desktopDir, readShortcut, listFiles, platform });
-  for (const item of managed) {
-    shortcutCandidates.push(item.path);
-    if (item.launchDir) profileCandidates.push(item.launchDir);
-  }
+  const diagnostics = [];
+  const canonicalKey = (value) => {
+    const canonical = canonicalize(value, platform);
+    return canonical ? normCase(canonical, platform) : '';
+  };
+  const profileRootPath = defaultDataDir ? path.join(path.resolve(defaultDataDir), 'profiles') : '';
+  // A desktop shortcut's launch arguments are attacker-controlled: the folder
+  // they point at must either live inside the default profile root or be a
+  // folder recorded in the install registry (and pass the profile check).
+  const insideProfileRoot = (candidate) =>
+    Boolean(profileRootPath) && isSameOrInside(profileRootPath, candidate, platform);
 
-  for (const entry of Array.isArray(installs) ? installs : []) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (typeof entry.dir === 'string' && entry.dir) profileCandidates.push(entry.dir);
+  const registryEntries = (Array.isArray(installs) ? installs : []).filter(
+    (entry) => entry && typeof entry === 'object',
+  );
+  const registryDirKeys = new Set();
+  const registryShortcutCandidates = [];
+  for (const entry of registryEntries) {
+    if (typeof entry.dir === 'string' && entry.dir) {
+      const key = canonicalKey(entry.dir);
+      if (key) registryDirKeys.add(key);
+      profileCandidates.push({ path: entry.dir, trusted: false, source: 'registry' });
+    }
     if (
       typeof entry.shortcutPath === 'string' &&
       /\.lnk$/i.test(entry.shortcutPath) &&
       typeof readShortcut === 'function'
     ) {
-      // Only trust a tracked shortcut if it still carries our marker.
-      let tracked;
-      try {
-        tracked = readShortcut(entry.shortcutPath);
-      } catch {
-        tracked = null;
-      }
-      if (tracked && typeof tracked.description === 'string' && tracked.description.includes(SHORTCUT_MARKER)) {
-        shortcutCandidates.push(entry.shortcutPath);
-      }
+      registryShortcutCandidates.push({ entry, shortcutPath: entry.shortcutPath });
     }
   }
 
+  const managed = findManagedShortcuts({ desktopDir, readShortcut, listFiles, platform });
+  for (const item of managed) {
+    if (item.launchDir) profileCandidates.push({ path: item.launchDir, trusted: false, source: 'shortcut' });
+  }
+
+  const acceptedProfileCandidates = profileCandidates.filter(({ path: candidate, trusted, source }) => {
+    if (typeof candidate !== 'string' || !candidate) return false;
+    if (!notInForbidden(candidate) || !isSafeRemovalTarget(candidate, safeOptions)) return false;
+    if (!existsSafe(candidate)) return false;
+    // Registry entries and shortcut launch dirs are untrusted input: only
+    // folders that really look like a TokenRouter profile are deleted.
+    if (!trusted && !isVerifiedProfileDir(candidate, { platform })) return false;
+    if (source === 'shortcut') {
+      const key = canonicalKey(candidate);
+      if (!key) return false;
+      if (!insideProfileRoot(candidate) && !registryDirKeys.has(key)) return false;
+    }
+    return true;
+  });
   const profileDirs = dedupePaths(
-    profileCandidates.filter(
-      (candidate) =>
-        notInForbidden(candidate) && isSafeRemovalTarget(candidate, safeOptions) && existsSafe(candidate),
-    ),
+    acceptedProfileCandidates.map((item) => item.path),
     platform,
     true,
   );
+  // Includes profile folders nested inside the default data folder that the
+  // deduplication above collapsed into their parent.
+  const keptProfileKeys = new Set(acceptedProfileCandidates.map((item) => canonicalKey(item.path)).filter(Boolean));
+  const desktopKey = desktopDir ? canonicalKey(desktopDir) : '';
+  const isDesktopChild = (lnkPath) => {
+    if (!desktopKey) return false;
+    const canonical = canonicalize(lnkPath, platform);
+    if (!canonical) return false;
+    return normCase(path.dirname(canonical), platform) === desktopKey;
+  };
+
+  const shortcutCandidates = [];
+  // Desktop shortcuts are deleted only when they really belong to a profile
+  // that is being removed in this run. Marker-only shortcuts (a planted .lnk
+  // with the description text but no matching verified profile) are skipped
+  // and reported as diagnostics instead.
+  for (const item of managed) {
+    if (!isDesktopChild(item.path)) {
+      diagnostics.push({ path: item.path, reason: 'UNSAFE_SHORTCUT' });
+      continue;
+    }
+    const launchKey = item.launchDir ? canonicalKey(item.launchDir) : '';
+    if (!launchKey || !keptProfileKeys.has(launchKey)) {
+      diagnostics.push({ path: item.path, reason: 'UNVERIFIED_SHORTCUT' });
+      continue;
+    }
+    shortcutCandidates.push(item.path);
+  }
+  for (const { entry, shortcutPath } of registryShortcutCandidates) {
+    let tracked;
+    try {
+      tracked = readShortcut(shortcutPath);
+    } catch {
+      tracked = null;
+    }
+    if (!tracked || typeof tracked.description !== 'string' || !tracked.description.includes(SHORTCUT_MARKER)) {
+      if (existsSafe(shortcutPath)) diagnostics.push({ path: shortcutPath, reason: 'UNVERIFIED_SHORTCUT' });
+      continue;
+    }
+    // A tracked shortcut is only trusted when it is a direct child of the
+    // desktop folder, so a tampered registry cannot point deletion at an
+    // arbitrary .lnk elsewhere.
+    if (!isDesktopChild(shortcutPath)) {
+      diagnostics.push({ path: shortcutPath, reason: 'SHORTCUT_OUTSIDE_DESKTOP' });
+      continue;
+    }
+    const dirKey = canonicalKey(entry.dir);
+    const launchDir = parseLaunchDirFromShortcut(tracked, platform);
+    const launchKey = launchDir ? canonicalKey(launchDir) : '';
+    if (!dirKey || !keptProfileKeys.has(dirKey) || launchKey !== dirKey) {
+      diagnostics.push({ path: shortcutPath, reason: 'UNVERIFIED_SHORTCUT' });
+      continue;
+    }
+    shortcutCandidates.push(shortcutPath);
+  }
 
   const shortcuts = dedupePaths(
     shortcutCandidates.filter(
@@ -552,8 +927,30 @@ function collectUninstallPlan(options = {}) {
         normCase(root, platform) !== normCase(resolved, platform),
     );
   };
-  const claudePaths = dedupePaths(rawTools.claude.filter(isSafeToolTarget), platform, true);
-  const litellmPaths = dedupePaths(rawTools.litellm.filter(isSafeToolTarget), platform, true);
+  const filteredClaude = rawTools.claude.filter(isSafeToolTarget);
+  const filteredLitellm = rawTools.litellm.filter(isSafeToolTarget);
+  const filteredUv = rawTools.uv.filter(isSafeToolTarget);
+  const filteredUvRoots = rawTools.uvRoots.filter(isSafeToolTarget);
+  // When the caller supplies provenance, tools that the app did not install
+  // are never deleted. `undefined` keeps the legacy behaviour for callers
+  // that predate provenance tracking.
+  const provenance =
+    installedByApp && typeof installedByApp === 'object' ? sanitizeInstalledByApp(installedByApp) : null;
+  let claudePaths;
+  let litellmPaths;
+  if (provenance) {
+    claudePaths = dedupePaths(provenance.claude ? filteredClaude : [], platform, true);
+    const owned = [];
+    if (provenance.litellm) owned.push(...filteredLitellm);
+    if (provenance.uv) owned.push(...filteredUv);
+    // The whole uv folder is removed as one unit only when both its owners
+    // (uv and LiteLLM) were installed by the app.
+    if (provenance.uv && provenance.litellm) owned.push(...filteredUvRoots);
+    litellmPaths = dedupePaths(owned, platform, true);
+  } else {
+    claudePaths = dedupePaths(filteredClaude, platform, true);
+    litellmPaths = dedupePaths([...filteredLitellm, ...filteredUv, ...filteredUvRoots], platform, true);
+  }
 
   const pruneCandidates = [];
   let localBinDir = '';
@@ -613,6 +1010,7 @@ function collectUninstallPlan(options = {}) {
     userDataDir: dataDir,
     executable,
     willExit: Boolean(dataDir || executable),
+    diagnostics,
   };
 }
 
@@ -822,6 +1220,10 @@ function spawnWindowsCleanup({ targets, waitPids, spawn, tempDir, ...rest } = {}
   // Launch through `cmd /c start /b`: spawning powershell.exe directly with
   // DETACHED_PROCESS makes it exit immediately on some Windows configurations,
   // while `start /b` reliably keeps it alive after the parent exits.
+  // The script path travels through an environment variable: if it were passed
+  // on the cmd.exe command line, a temp folder containing cmd metacharacters
+  // (for example `&` without spaces, which libuv does not quote) would split
+  // the command and the deferred cleanup would silently never run.
   const comspec = process.env.ComSpec || 'cmd.exe';
   let child;
   try {
@@ -841,13 +1243,15 @@ function spawnWindowsCleanup({ targets, waitPids, spawn, tempDir, ...rest } = {}
         'Hidden',
         '-ExecutionPolicy',
         'Bypass',
-        '-File',
-        scriptPath,
+        '-Command',
+        '& $env:TR_CLEANUP_SCRIPT',
       ],
       // Never inherit the current working directory: in the portable build it is
       // the temporary extraction folder, and holding it open would stop the
       // portable stub from removing that folder when the app exits.
       {
+        // eslint-disable-next-line node/no-process-env
+        env: { ...process.env, TR_CLEANUP_SCRIPT: scriptPath },
         cwd: process.env.SystemRoot || 'C:\\Windows',
         detached: true,
         stdio: 'ignore',
@@ -870,8 +1274,11 @@ module.exports = {
   SHORTCUT_MARKER,
   REGISTRY_FILE,
   UV_PYTHON_PATTERN,
+  canonicalize,
+  pathKey,
   isSameOrInside,
   isSafeRemovalTarget,
+  isVerifiedProfileDir,
   sanitizeEntryMeta,
   sanitizeRegistry,
   createInstallRegistry,

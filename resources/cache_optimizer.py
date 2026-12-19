@@ -25,21 +25,26 @@ proxy-side counterpart, sized for what a proxy can actually control:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from litellm.integrations.custom_logger import CustomLogger
 
 MAX_OUTPUT_TOKENS = 65536
+MAX_CONVERSATIONS = 64
+MAX_FINGERPRINT_SEGMENTS = 1024
 STATE_DIR = Path(os.environ.get("LITELLM_CACHE_STATE_DIR", Path.home() / ".local/state/litellm-ds-cache"))
 STATS_FILE = STATE_DIR / "calls.jsonl"
 SUMMARY_FILE = STATE_DIR / "summary.json"
 LAST_FILE = STATE_DIR / "last-request.json"
+LOCK_FILE = STATE_DIR / "state.lock"
 
 # Volatile blocks Claude Code injects into the system turn. Each one changes per
 # request and would otherwise invalidate the whole prefix.
@@ -59,7 +64,9 @@ def _text_of(content: Any) -> str:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text":
-                out.append(block.get("text", ""))
+                value = block.get("text")
+                if isinstance(value, str):
+                    out.append(value)
             elif block.get("type") == "tool_result":
                 out.append(_text_of(block.get("content")))
         return "".join(out)
@@ -87,26 +94,67 @@ def _strip_volatile(text: str) -> str:
 def _stable_system(data: dict) -> str:
     if "system" in data:  # Anthropic shape
         return _strip_volatile(_text_of(data["system"])).strip()
-    for msg in data.get("messages") or []:
-        if isinstance(msg, dict) and msg.get("role") == "system":
-            return _strip_volatile(_text_of(msg.get("content"))).strip()
+    messages = data.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if isinstance(msg, dict) and msg.get("role") == "system":
+                return _strip_volatile(_text_of(msg.get("content"))).strip()
     return ""
 
 
 def _first_user(data: dict) -> str:
-    messages = data.get("messages") or []
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        return ""
     for msg in messages:
         if isinstance(msg, dict) and msg.get("role") == "user":
             return _text_of(msg.get("content"))[:8192]
     return ""
 
 
-def _conversation_text(data: dict) -> str:
+def _conversation_segments(data: dict) -> list[str]:
     parts = [_stable_system(data)]
-    for msg in data.get("messages") or []:
-        if isinstance(msg, dict):
-            parts.append(_text_of(msg.get("content")))
-    return "\n".join(parts)
+    messages = data.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if isinstance(msg, dict):
+                parts.append(_text_of(msg.get("content")))
+    return parts
+
+
+def _segment_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _fingerprint(segments: list[str]) -> list[list[Any]]:
+    """Non-reversible snapshot: one hash + length per message segment.
+
+    Only this fingerprint is ever written to disk; the conversation text
+    itself (system prompt, messages, tool results) stays in memory.
+    """
+    return [[_segment_hash(seg), len(seg)] for seg in segments[:MAX_FINGERPRINT_SEGMENTS]]
+
+
+def _common_prefix_len(prev_fp: Any, segments: list[str]) -> int:
+    """Length of the longest common prefix, estimated from segment hashes."""
+    if not isinstance(prev_fp, list):
+        return 0
+    total = sum(len(seg) for seg in segments) + max(len(segments) - 1, 0)
+    common = 0
+    for idx, seg in enumerate(segments):
+        if idx >= len(prev_fp):
+            break
+        entry = prev_fp[idx]
+        if not isinstance(entry, list) or len(entry) != 2:
+            break
+        digest, length = entry
+        if type(length) is not int or length != len(seg) or not isinstance(digest, str):
+            break
+        if digest != _segment_hash(seg):
+            break
+        # +1 accounts for the "\n" separator that followed this segment.
+        common += len(seg) + 1
+    return min(common, total)
 
 
 def _flatten_usage(obj: Any, out: dict) -> None:
@@ -133,6 +181,150 @@ def _load_json(path: Path, default):  # noqa: ANN001
         return default
 
 
+def _nonneg_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def _valid_ts(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _read_summary() -> dict:
+    data = _load_json(SUMMARY_FILE, None)
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "calls": _nonneg_int(data.get("calls")),
+        "hit": _nonneg_int(data.get("hit")),
+        "miss": _nonneg_int(data.get("miss")),
+    }
+
+
+def _load_last() -> dict:
+    data = _load_json(LAST_FILE, None)
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, value in data.items():
+        if not isinstance(key, str) or not isinstance(value, dict) or not _valid_ts(value.get("ts")):
+            continue
+        # Older versions stored raw conversation text under "text"; keep only
+        # hash/length fingerprints so legacy plaintext is scrubbed on rewrite.
+        raw_fp = value.get("segments")
+        if not isinstance(raw_fp, list):
+            continue
+        fingerprint: list[list[Any]] = []
+        valid = True
+        for entry in raw_fp[:MAX_FINGERPRINT_SEGMENTS]:
+            if (
+                isinstance(entry, list)
+                and len(entry) == 2
+                and isinstance(entry[0], str)
+                and type(entry[1]) is int
+                and entry[1] >= 0
+            ):
+                fingerprint.append([entry[0], entry[1]])
+            else:
+                valid = False
+                break
+        if not valid:
+            continue
+        length = value.get("length")
+        out[key] = {
+            "ts": float(value["ts"]),
+            "length": length if type(length) is int and length >= 0 else 0,
+            "segments": fingerprint,
+        }
+    return out
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def _state_lock() -> Iterator[None]:
+    """Serialize state updates across proxy processes; degrade if no lock."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _chmod_best_effort(STATE_DIR, 0o700)
+    fh = open(LOCK_FILE, "a+b")  # noqa: SIM115 - held for the whole block
+    _chmod_best_effort(LOCK_FILE, 0o600)
+    locked = False
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                deadline = time.monotonic() + 2.0
+                while True:
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.02)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+        except OSError:
+            pass
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def _atomic_write_json(path: Path, payload: Any, indent: int | None = None) -> None:
+    """Write via a temp file + fsync + os.replace so readers never see a torn file."""
+    data = (json.dumps(payload, indent=indent) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=str(STATE_DIR), prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _chmod_best_effort(tmp, 0o600)
+        for attempt in range(4):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows: a concurrent reader (e.g. the app) may hold the file.
+                if attempt == 3:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 class DeepSeekCacheOptimizer(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
@@ -147,11 +339,13 @@ class DeepSeekCacheOptimizer(CustomLogger):
             text = _strip_volatile(_text_of(data["system"]))
             if text.strip():
                 data["system"] = text
-        for msg in data.get("messages") or []:
-            if isinstance(msg, dict) and msg.get("role") == "system":
-                text = _strip_volatile(_text_of(msg.get("content")))
-                if text.strip():
-                    msg["content"] = text
+        messages = data.get("messages")
+        if isinstance(messages, list):
+            for msg in messages:
+                if isinstance(msg, dict) and msg.get("role") == "system":
+                    text = _strip_volatile(_text_of(msg.get("content")))
+                    if text.strip():
+                        msg["content"] = text
 
         # 2. Clamp the output budget to what the deployment accepts.
         for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
@@ -175,16 +369,23 @@ class DeepSeekCacheOptimizer(CustomLogger):
                 kwargs["reasoning_effort"] = "max"
 
         # 4. Per-conversation cache key + the prefix snapshot used to estimate
-        #    cache hits when the provider's counters are not visible.
-        text = _conversation_text(data)
-        key = data.get("prompt_cache_key") or ("ds-" + _sha1(_first_user(data) or text[:4096])[:32])
+        #    cache hits when the provider's counters are not visible. Only a
+        #    hash/length fingerprint of the snapshot is persisted to disk.
+        segments = _conversation_segments(data)
+        joined = "\n".join(segments)
+        key = data.get("prompt_cache_key") or ("ds-" + _sha1(_first_user(data) or joined[:4096])[:32])
         data["prompt_cache_key"] = key
         meta = data.get("metadata")
         if not isinstance(meta, dict):
             meta = {}
             data["metadata"] = meta
         meta["ds_cache_key"] = key
-        self._pending[key] = {"text": text, "ts": time.time()}
+        self._pending[key] = {
+            "segments": segments,
+            "fingerprint": _fingerprint(segments),
+            "length": len(joined),
+            "ts": time.time(),
+        }
         return data
 
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):  # noqa: ANN001
@@ -210,16 +411,15 @@ class DeepSeekCacheOptimizer(CustomLogger):
             if not prompt_tokens:
                 # ~3.6 chars per token for this tokenizer; only used to scale
                 # the prefix-overlap fraction.
-                prompt_tokens = int(len(curr["text"]) / 3.6)
-            prev = _load_json(LAST_FILE, {}).get(str(key)) or {}
-            prev_text = prev.get("text", "")
-            text = curr["text"]
-            common = 0
-            for a, b in zip(prev_text, text):
-                if a != b:
-                    break
-                common += 1
-            ratio = common / len(text) if text else 0.0
+                prompt_tokens = int(curr["length"] / 3.6)
+            try:
+                prev = _load_last().get(str(key)) or {}
+                prev_fp = prev.get("segments") if isinstance(prev, dict) else None
+                text_len = int(curr.get("length") or 0)
+                common = _common_prefix_len(prev_fp, curr.get("segments") or [])
+            except (ValueError, TypeError, KeyError):
+                common, text_len = 0, int(curr.get("length") or 0)
+            ratio = common / text_len if text_len else 0.0
             hit = int(prompt_tokens * ratio)
             miss = max(prompt_tokens - hit, 0)
             source = "estimate"
@@ -235,31 +435,42 @@ class DeepSeekCacheOptimizer(CustomLogger):
             "source": source,
         }
         try:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            with STATS_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
-            summary = _load_json(SUMMARY_FILE, {"calls": 0, "hit": 0, "miss": 0})
-            summary["calls"] = summary.get("calls", 0) + 1
-            summary["hit"] = summary.get("hit", 0) + hit
-            summary["miss"] = summary.get("miss", 0) + miss
-            total_all = summary["hit"] + summary["miss"]
-            summary["hit_rate"] = round(summary["hit"] / total_all, 4) if total_all else 0.0
-            summary["updated"] = record["ts"]
-            SUMMARY_FILE.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-            last = _load_json(LAST_FILE, {})
-            for key, value in self._pending.items():
-                last[str(key)] = value
-            # keep the map small
-            if len(last) > 64:
-                for key in sorted(last, key=lambda k: last[k].get("ts", 0))[:-64]:
-                    last.pop(key, None)
-            LAST_FILE.write_text(json.dumps(last) + "\n", encoding="utf-8")
-        except OSError:
+            self._record(record, hit, miss)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            # Cache statistics must never break a successful response.
             pass
         finally:
             for key in list(self._pending):
                 if time.time() - self._pending[key].get("ts", 0) > 1800:
                     self._pending.pop(key, None)
+
+    def _record(self, record: dict, hit: int, miss: int) -> None:
+        with _state_lock():
+            with STATS_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+            _chmod_best_effort(STATS_FILE, 0o600)
+            summary = _read_summary()
+            summary["calls"] += 1
+            summary["hit"] += hit
+            summary["miss"] += miss
+            total_all = summary["hit"] + summary["miss"]
+            summary["hit_rate"] = round(summary["hit"] / total_all, 4) if total_all else 0.0
+            summary["updated"] = record["ts"]
+            _atomic_write_json(SUMMARY_FILE, summary, indent=2)
+            last = _load_last()
+            for key, value in self._pending.items():
+                fingerprint = value.get("fingerprint")
+                if isinstance(key, str) and isinstance(fingerprint, list):
+                    last[key] = {"ts": value.get("ts", 0), "length": value.get("length", 0), "segments": fingerprint}
+            # keep the map small
+            if len(last) > MAX_CONVERSATIONS:
+                def _ts(entry: Any) -> float:
+                    ts = entry.get("ts") if isinstance(entry, dict) else 0
+                    return float(ts) if _valid_ts(ts) else 0.0
+
+                for key in sorted(last, key=lambda k: _ts(last[k]))[:-MAX_CONVERSATIONS]:
+                    last.pop(key, None)
+            _atomic_write_json(LAST_FILE, last)
 
 
 deepseek_cache_optimizer_instance = DeepSeekCacheOptimizer()

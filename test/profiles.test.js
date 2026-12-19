@@ -243,6 +243,21 @@ test('buildProfileView combines registry entry with files on disk', (t) => {
   assert.equal(view.bypassPermissions, false);
 });
 
+test('buildProfileView ignores a recorded launchPath that leaves the profile folder', (t) => {
+  const root = tempDir(t);
+  const dir = installProfile(root, { mode: 'direct' });
+  const evil = path.join(root, 'evil.cmd');
+  fs.writeFileSync(evil, '@echo off\r\ncalc.exe\r\n');
+  const view = buildProfileView({ dir, slug: SLUG, modelId: MODEL, mode: 'direct', launchPath: evil });
+  assert.equal(view.launchPath, path.join(dir, `launch-${SLUG}.cmd`));
+  assert.notEqual(view.launchPath, evil);
+  // Even a recorded launcher inside the folder only wins when it matches the derived one.
+  const otherInFolder = path.join(dir, 'other.cmd');
+  fs.writeFileSync(otherInFolder, '@echo off\r\n');
+  const view2 = buildProfileView({ dir, slug: SLUG, modelId: MODEL, mode: 'direct', launchPath: otherInFolder });
+  assert.equal(view2.launchPath, path.join(dir, `launch-${SLUG}.cmd`));
+});
+
 test('buildProfileView survives deleted folders and incomplete registry entries', (t) => {
   const root = tempDir(t);
   const missingDir = path.join(root, 'deleted-profile');
@@ -365,15 +380,26 @@ test('applyApiKeyUpdate validates input and refuses unsafe targets', (t) => {
 
 test('shortcut helpers build safe .lnk payloads', () => {
   assert.equal(shortcutFileName(MODEL, SLUG), 'Claude - DeepSeek V4.1 Flash 1214 (free).lnk');
+  assert.equal(
+    shortcutFileName(MODEL, SLUG, { alternate: true }),
+    `Claude - DeepSeek V4.1 Flash 1214 (free) (${SLUG}).lnk`,
+  );
+  assert.equal(
+    shortcutFileName(MODEL, '../Bad Slug', { alternate: true }),
+    'Claude - DeepSeek V4.1 Flash 1214 (free) (BadSlug).lnk',
+  );
+  assert.notEqual(shortcutFileName(MODEL, SLUG), shortcutFileName(MODEL, SLUG, { alternate: true }));
+  const launchName = process.platform === 'win32' ? 'launch-p.cmd' : 'launch-p.sh';
+  const launchPath = `C:\\Profiles\\p\\${launchName}`;
   const payload = buildShortcutPayload({
-    launchPath: 'C:\\Profiles\\p\\launch-x.cmd',
+    launchPath,
     dir: 'C:\\Profiles\\p',
     modelId: MODEL,
     comSpec: 'C:\\Windows\\System32\\cmd.exe',
     execPath: 'C:\\App\\TokenRouter Studio.exe',
   });
   assert.equal(payload.target, 'C:\\Windows\\System32\\cmd.exe');
-  assert.equal(payload.args, '/c "C:\\Profiles\\p\\launch-x.cmd"');
+  assert.equal(payload.args, `/c "${path.resolve(launchPath)}"`);
   assert.equal(payload.cwd, path.resolve('C:\\Profiles\\p'));
   assert.equal(payload.icon, 'C:\\App\\TokenRouter Studio.exe');
   assert.equal(payload.iconIndex, 0);
@@ -381,18 +407,26 @@ test('shortcut helpers build safe .lnk payloads', () => {
   assert.equal(payload.description.includes('TokenRouter Studio'), true);
 
   const defaults = buildShortcutPayload({
-    launchPath: 'C:\\Profiles\\p\\launch-x.cmd',
+    launchPath,
     dir: 'C:\\Profiles\\p',
     modelId: MODEL,
   });
   assert.equal(defaults.target, 'cmd.exe');
   assert.equal(defaults.icon, '');
 
-  assert.equal(buildShortcutPayload({ launchPath: 'C:\\bad"path.cmd', dir: 'C:\\p', modelId: MODEL }), null);
-  assert.equal(buildShortcutPayload({ launchPath: '', dir: 'C:\\p', modelId: MODEL }), null);
-  assert.equal(buildShortcutPayload({ launchPath: 'C:\\ok.cmd', dir: '', modelId: MODEL }), null);
-  assert.equal(buildShortcutPayload({ launchPath: 'C:\\ok.cmd', dir: 'C:\\p', modelId: '../evil' }), null);
-  assert.equal(buildShortcutPayload({ launchPath: 'C:\\ok.cmd', dir: 'C:\\p', modelId: '' }), null);
+  // Launchers outside the profile folder, with unexpected names/extensions,
+  // with cmd-expandable percent signs, or inside unverified folders are refused.
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\q\\launch-q.cmd', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\p\\..\\q\\launch-q.cmd', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\p\\launch-x.cmd', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\p\\launch-p.bat', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\p\\launch-p%s.cmd', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\Bad Name\\launch-Bad Name.cmd', dir: 'C:\\Profiles\\Bad Name', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: '\\\\server\\share\\p\\launch-p.cmd', dir: '\\\\server\\share\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath: 'C:\\Profiles\\p\\launch-p.cmd', dir: 'C:\\Profiles\\p', modelId: '../evil' }), null);
+  assert.equal(buildShortcutPayload({ launchPath: '', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath, dir: '', modelId: MODEL }), null);
+  assert.equal(buildShortcutPayload({ launchPath, dir: 'C:\\Profiles\\p', modelId: '' }), null);
 });
 
 test('extractMessageText joins text blocks and rejects payloads without content', () => {
@@ -467,6 +501,72 @@ test('testModelRequest calls the local proxy with the master key and clamps max_
 
   await testModelRequest({ mode: 'direct', modelId: MODEL, apiKey: KEY, prompt: 'p'.repeat(500), fetchImpl });
   assert.equal(JSON.parse(calls[2].options.body).messages[0].content.length, 200);
+});
+
+test('testModelRequest verifies the proxy listener owns the port before sending the master key', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse(200, { content: [{ type: 'text', text: 'pong' }] });
+  };
+  const port = proxyPortFor(MODEL);
+  const base = { mode: 'proxy', modelId: MODEL, masterKey: MASTER, port, fetchImpl };
+
+  for (const verdict of ['FOREIGN', 'UNKNOWN', 'UNSUPPORTED']) {
+    const result = await testModelRequest({
+      ...base,
+      profileDir: 'C:\\Profiles\\p',
+      verifyOwner: async (seenPort, seenDir) => {
+        assert.equal(seenPort, port);
+        assert.equal(seenDir, 'C:\\Profiles\\p');
+        return verdict;
+      },
+    });
+    assert.deepEqual(result, { ok: false, error: { code: 'PORT_IN_USE' } }, `verdict ${verdict}`);
+  }
+
+  const none = await testModelRequest({
+    ...base,
+    profileDir: 'C:\\Profiles\\p',
+    verifyOwner: async () => 'NONE',
+  });
+  assert.deepEqual(none, { ok: false, error: { code: 'NETWORK' } });
+
+  const throwing = await testModelRequest({
+    ...base,
+    profileDir: 'C:\\Profiles\\p',
+    verifyOwner: async () => {
+      throw new Error('powershell failed');
+    },
+  });
+  assert.deepEqual(throwing, { ok: false, error: { code: 'PORT_IN_USE' } });
+  assert.equal(calls.length, 0, 'no request (and no master key) may reach an unverified listener');
+
+  const ok = await testModelRequest({
+    ...base,
+    profileDir: 'C:\\Profiles\\p',
+    verifyOwner: async () => 'ok',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `http://127.0.0.1:${port}/v1/messages`);
+  assert.equal(calls[0].options.headers['x-api-key'], MASTER);
+
+  // Прямой режим проверку владельца не запускает: ключ уходит на api.tokenrouter.com.
+  let ownerCalls = 0;
+  const direct = await testModelRequest({
+    mode: 'direct',
+    modelId: MODEL,
+    apiKey: KEY,
+    fetchImpl,
+    verifyOwner: async () => {
+      ownerCalls += 1;
+      return 'FOREIGN';
+    },
+  });
+  assert.equal(direct.ok, true);
+  assert.equal(ownerCalls, 0);
+  assert.equal(calls.length, 2);
 });
 
 test('testModelRequest validates inputs before any network call', async () => {
@@ -648,4 +748,159 @@ test('readCacheSummary and cacheStateDir honour LITELLM_CACHE_STATE_DIR', () => 
   assert.deepEqual(seen, [path.join(path.resolve(envDir), 'summary.json')]);
   assert.equal(summary.available, true);
   assert.equal(summary.hitRate, 0.5);
+});
+
+test('resolveProfileDir rejects symlinks/junctions in any path component', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'target');
+  fs.mkdirSync(path.join(target, 'p'), { recursive: true });
+  const link = path.join(root, 'j');
+  try {
+    fs.symlinkSync(target, link, 'junction');
+  } catch (error) {
+    t.skip(`cannot create junction: ${error.code || error.message}`);
+    return;
+  }
+  assert.equal(resolveProfileDir(path.join(root, 'target', 'p')).length > 0, true);
+  assert.equal(resolveProfileDir(link), '');
+  assert.equal(resolveProfileDir(path.join(link, 'p')), '');
+  assert.equal(resolveProfileDir('\\\\server\\share\\p'), '');
+  assert.equal(resolveProfileDir('//server/share/p'), '');
+  // A path that does not exist yet is still accepted (its parent chain is real).
+  assert.equal(resolveProfileDir(path.join(root, 'fresh-profile')), path.join(root, 'fresh-profile'));
+});
+
+test('applyApiKeyUpdate rolls back settings when env cannot be replaced', (t) => {
+  const root = tempDir(t);
+  const dir = installProfile(root, { mode: 'proxy' });
+  const settingsPath = path.join(dir, `settings.${SLUG}.json`);
+  const envPath = path.join(dir, 'env');
+  const oldSettings = fs.readFileSync(settingsPath, 'utf8');
+  const oldEnv = fs.readFileSync(envPath, 'utf8');
+  const disk = readProfileSettings(dir);
+  const originalRename = fs.renameSync;
+  fs.renameSync = function patchedRename(from, to) {
+    if (String(to).toLowerCase() === envPath.toLowerCase()) {
+      const error = new Error('simulated rename failure');
+      error.code = 'EPERM';
+      throw error;
+    }
+    return originalRename.call(fs, from, to);
+  };
+  try {
+    assert.throws(
+      () => applyApiKeyUpdate({ profileDir: dir, apiKey: OTHER_KEY, meta: { modelId: MODEL, mode: 'proxy', bypassPermissions: false } }),
+      /simulated rename failure/,
+    );
+  } finally {
+    fs.renameSync = originalRename;
+  }
+  assert.equal(fs.readFileSync(settingsPath, 'utf8'), oldSettings);
+  assert.equal(fs.readFileSync(envPath, 'utf8'), oldEnv);
+  assert.equal(readProfileSecrets(dir, readProfileSettings(dir)).apiKey, KEY);
+  const leftovers = fs.readdirSync(dir).filter((name) => name.includes('.tmp-'));
+  assert.deepEqual(leftovers, []);
+  assert.equal(disk.mode, 'proxy');
+
+  // A normal update still works after the failed attempt.
+  const updated = applyApiKeyUpdate({ profileDir: dir, apiKey: OTHER_KEY, meta: { modelId: MODEL, mode: 'proxy', bypassPermissions: false } });
+  assert.equal(updated.slug, SLUG);
+  assert.equal(updated.masterKeyChanged, true);
+  assert.equal(readProfileSecrets(dir, readProfileSettings(dir)).apiKey, OTHER_KEY);
+});
+
+test('testModelRequest reads streamed bodies with a byte cap and honors aborts', async () => {
+  const encoder = new TextEncoder();
+
+  // Successful response delivered in small streamed chunks.
+  const payload = JSON.stringify({ model: MODEL, content: [{ type: 'text', text: 'pong' }] });
+  const bytes = encoder.encode(payload);
+  let offset = 0;
+  const okStream = new ReadableStream({
+    pull(controller) {
+      if (offset >= bytes.length) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(bytes.length, offset + 7);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+    },
+  });
+  const okResult = await testModelRequest({
+    mode: 'direct',
+    modelId: MODEL,
+    apiKey: KEY,
+    fetchImpl: async () => ({ ok: true, status: 200, body: okStream, text: async () => { throw new Error('text() must not be used'); } }),
+  });
+  assert.equal(okResult.ok, true);
+  assert.equal(okResult.text, 'pong');
+
+  // oversized error body: the stream must be cancelled near the cap.
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(64 * 1024).fill(0x61);
+  const bigStream = new ReadableStream({
+    pull(controller) {
+      pulled += 1;
+      if (pulled > 100) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const bigResult = await testModelRequest({
+    mode: 'direct',
+    modelId: MODEL,
+    apiKey: KEY,
+    fetchImpl: async () => ({ ok: false, status: 502, body: bigStream }),
+  });
+  assert.equal(bigResult.ok, false);
+  assert.equal(bigResult.error.code, 'API_ERROR');
+  assert.equal(bigResult.error.status, 502);
+  assert.equal(cancelled, true);
+  assert.equal(pulled <= 5, true);
+
+  // a body that never ends must be cut off by the request timeout.
+  const hangingStream = new ReadableStream({
+    pull() {
+      return new Promise(() => {});
+    },
+  });
+  const started = Date.now();
+  const timedOut = await testModelRequest({
+    mode: 'proxy',
+    modelId: MODEL,
+    masterKey: MASTER,
+    port: 4321,
+    timeoutMs: 1000,
+    fetchImpl: async () => ({ ok: true, status: 200, body: hangingStream }),
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.error.code, 'TIMEOUT');
+  assert.equal(Date.now() - started >= 900, true);
+});
+
+test('readCacheSummary rejects oversized summaries and parses string timestamps', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'summary.json');
+  fs.writeFileSync(file, JSON.stringify({ calls: 1, hit: 1, updated: '2026-12-19T10:00:00.000Z' }));
+  assert.equal(readCacheSummary({ stateDir: dir }).updated, Date.parse('2026-12-19T10:00:00.000Z'));
+  fs.writeFileSync(file, JSON.stringify({ calls: 1, hit: 1, updated: '1700000000' }));
+  assert.equal(readCacheSummary({ stateDir: dir }).updated, 1700000000);
+  fs.writeFileSync(file, JSON.stringify({ calls: 1, hit: 1, updated: '2026-12-19 10:00:00' }));
+  assert.equal(Number.isFinite(readCacheSummary({ stateDir: dir }).updated), true);
+  fs.writeFileSync(file, JSON.stringify({ calls: 1, hit: 1, updated: 'not a date' }));
+  assert.equal(readCacheSummary({ stateDir: dir }).updated, null);
+  fs.writeFileSync(file, '{"calls":1,"pad":"' + 'x'.repeat(300 * 1024) + '"}');
+  assert.deepEqual(readCacheSummary({ stateDir: dir }), { available: false });
+  // Injected readers are capped by content length as well.
+  assert.deepEqual(
+    readCacheSummary({ stateDir: dir, readFileSync: () => JSON.stringify({ calls: 1, pad: 'y'.repeat(300 * 1024) }) }),
+    { available: false },
+  );
 });

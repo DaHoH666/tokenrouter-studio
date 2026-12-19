@@ -268,6 +268,8 @@ test('maskHome and maskSecrets scrub personal paths and secrets', () => {
   if (process.platform === 'win32') {
     assert.equal(maskHome('Папка C:\\Users\\Alice\\Profiles\\p открыта', 'C:\\Users\\Alice'), 'Папка ~\\Profiles\\p открыта');
     assert.equal(maskHome('c:\\users\\alice\\x', 'C:\\Users\\Alice'), '~\\x');
+    assert.equal(maskHome('путь C:/Users/Alice/x', 'C:\\Users\\Alice'), 'путь ~/x');
+    assert.equal(maskHome('{"cwd":"C:\\\\Users\\\\Alice\\\\p"}', 'C:\\Users\\Alice'), '{"cwd":"~\\\\p"}');
   } else {
     assert.equal(maskHome('/home/alice/profiles/x', '/home/alice'), '~/profiles/x');
   }

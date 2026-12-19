@@ -41,6 +41,7 @@
     models: [],
     fetchedAt: null,
     catalogStatus: 'idle',
+    catalogSeq: 0,
     search: '',
     filter: 'all',
     selectedModelId: null,
@@ -50,6 +51,9 @@
     previewFor: '',
     previewPending: false,
     keyLoading: false,
+    goingToInstall: false,
+    navSeq: 0,
+    installPayload: null,
     installing: false,
     launching: false,
     depsRetrying: false,
@@ -58,6 +62,7 @@
     keyError: null,
     installError: null,
     uninstallPlan: null,
+    uninstallToken: '',
     uninstallError: null,
     uninstalling: false,
     uninstallTrigger: null,
@@ -77,12 +82,13 @@
     profileLoadingStatus: {},
     profileProbe: {},
     profileLoadSeq: 0,
+    proxyProbeSeq: 0,
     auxReturn: 'key',
     keyUpdate: { dir: '', name: '', busy: false, done: false, masterKeyChanged: false },
     keyUpdateTrigger: null,
     rebuild: { dir: '', seq: 0, busy: false, loading: false, models: [] },
     rebuildTrigger: null,
-    profileDelete: { dir: '', name: '', busy: false, plan: null },
+    profileDelete: { dir: '', name: '', busy: false, plan: null, token: '' },
     profileDeleteTrigger: null,
     components: { open: false, busy: '', diagnosis: null, trigger: null },
     about: null,
@@ -203,6 +209,7 @@
     rebuildModeInputs: Array.from(document.querySelectorAll('input[name="rebuild-mode"]')),
     rebuildDanger: $('rebuild-danger'),
     rebuildDangerText: $('rebuild-danger-text'),
+    rebuildRetry: $('rebuild-retry'),
     rebuildCancel: $('rebuild-cancel'),
     rebuildSubmit: $('rebuild-submit'),
     profileDeleteDialog: $('profile-delete-dialog'),
@@ -359,6 +366,11 @@
         return 'Не удалось открыть папку профиля. Откройте её вручную по пути из профиля.';
       case 'CONFIRMATION_REQUIRED':
         return 'Подтвердите удаление в диалоговом окне и попробуйте снова.';
+      case 'PLAN_CHANGED':
+        if (context === 'uninstall' || context === 'delete') {
+          return 'Набор удаляемых файлов изменился после открытия окна — список обновлён. Проверьте его и подтвердите удаление ещё раз.';
+        }
+        return 'Условия операции изменились — повторите действие.';
       case 'UNINSTALL_FAILED':
         return 'Программа не смогла запустить удаление. Попробуйте ещё раз, а если файлы останутся — удалите их вручную по списку из окна подтверждения.';
       case 'INVALID_PROFILE':
@@ -396,6 +408,16 @@
         return 'Не удалось обновить API-ключ. Проверьте права на папку профиля и попробуйте снова.';
       case 'UNSAFE_PATH':
         return 'Путь профиля небезопасен — операция отменена.';
+      case 'UNVERIFIED_PROFILE':
+        if (context === 'delete') {
+          return 'Папка профиля не похожа на профиль TokenRouter Studio, поэтому файлы не будут удалены. Пересоберите профиль или удалите папку вручную.';
+        }
+        return 'Папка профиля не похожа на профиль TokenRouter Studio — действие отменено. Пересоберите профиль или удалите его из списка.';
+      case 'CANCELLED':
+        if (context === 'uninstall') return 'Удаление отменено.';
+        if (context === 'rebuild') return 'Пересборка отменена.';
+        if (context === 'delete') return 'Удаление отменено.';
+        return 'Действие отменено.';
       case 'DIAGNOSE_FAILED':
         return 'Не удалось проверить компоненты. Попробуйте ещё раз.';
       case 'DIAGNOSTICS_FAILED':
@@ -716,7 +738,12 @@
   }
 
   function showScreen(name) {
+    const previous = state.screen;
     state.screen = name;
+    state.navSeq += 1;
+    // Leaving the catalog screen cancels any refresh still in flight so a
+    // late response cannot overwrite state or announce on another screen.
+    if (previous === 'model' && name !== 'model') cancelCatalogRefresh();
     const screens = Array.from(document.querySelectorAll('.screen'));
     for (const section of screens) {
       const active = section.dataset.screen === name;
@@ -749,18 +776,22 @@
     return { back: null, home: null };
   }
 
+  function navLocked() {
+    return Boolean(state.installing || state.uninstalling || state.depsRetrying);
+  }
+
   function syncScreenNav() {
     if (!els.navBack || !els.navHome) return;
     const targets = navTargets();
-    const locked = state.installing || state.uninstalling;
+    const locked = navLocked();
     els.navBack.disabled = locked || !targets.back;
     els.navHome.disabled = locked || !targets.home;
   }
 
   function railLocked() {
     return Boolean(
-      state.installing ||
-        state.uninstalling ||
+      navLocked() ||
+        state.keyLoading ||
         (state.components && state.components.busy) ||
         (state.rebuild && state.rebuild.busy) ||
         (state.profileDelete && state.profileDelete.busy) ||
@@ -800,14 +831,14 @@
   }
 
   function goBackToKey() {
-    if (state.installing || state.uninstalling) return;
+    if (navLocked()) return;
     clearKeyErrors();
     showScreen('key');
     focusKeyInputAtEnd();
   }
 
   function goBackToModel() {
-    if (state.installing || state.uninstalling) return;
+    if (navLocked()) return;
     clearInstallError();
     renderCatalogList({ animate: true });
     updateCatalogMeta();
@@ -815,7 +846,7 @@
   }
 
   function goHome() {
-    if (state.installing || state.uninstalling) return;
+    if (navLocked()) return;
     if (state.screen === 'key') return;
     state.auxReturn = 'key';
     showProfilesFlash('');
@@ -833,7 +864,7 @@
   }
 
   function leaveAuxScreen(target) {
-    if (state.installing || state.uninstalling) return;
+    if (navLocked()) return;
     const dest = ['model', 'install', 'done'].includes(target) ? target : 'key';
     state.auxReturn = 'key';
     showProfilesFlash('');
@@ -861,7 +892,7 @@
   }
 
   function handleNavBack() {
-    if (state.installing || state.uninstalling) return;
+    if (navLocked()) return;
     if (state.screen === 'profiles' || state.screen === 'about') {
       leaveAuxScreen(state.auxReturn);
       return;
@@ -937,14 +968,21 @@
           'Не удалось сохранить ключ в хранилище ОС — ключ останется только в памяти.';
       }
     } else if (info.hasSavedKey) {
+      let forgotten = null;
       try {
-        await studio.forgetKey();
+        forgotten = await studio.forgetKey();
       } catch {
-        /* ignore */
+        forgotten = null;
       }
-      info.hasSavedKey = false;
-      els.forgetKey.hidden = true;
-      els.rememberHint.textContent = DEFAULT_REMEMBER_HINT;
+      if (forgotten && forgotten.ok === true) {
+        info.hasSavedKey = false;
+        els.forgetKey.hidden = true;
+        els.rememberHint.textContent = DEFAULT_REMEMBER_HINT;
+      } else {
+        // The key is still in the OS vault; keep telling the user so.
+        els.rememberHint.textContent =
+          'Не удалось удалить сохранённый ключ из хранилища ОС — он остаётся сохранённым.';
+      }
     }
   }
 
@@ -963,6 +1001,15 @@
     }
 
     state.keyLoading = true;
+    syncRailNav();
+    // A new key supersedes any catalog refresh still in flight for the old one.
+    cancelCatalogRefresh();
+    // Navigation generation: if the user somehow leaves the key step while the
+    // check is in flight, the late result must not mutate the new screen or
+    // announce into a hidden view.
+    const submitScreen = state.screen;
+    const submitSeq = state.navSeq;
+    const isStale = () => state.screen !== submitScreen || state.navSeq !== submitSeq;
     try {
       await withLoading(els.keySubmit, 'Проверяю ключ…', async () => {
         let result;
@@ -971,11 +1018,13 @@
         } catch {
           result = { ok: false, error: { code: 'UNKNOWN' } };
         }
+        if (isStale()) return;
         if (!result || !result.ok) {
           const error = (result && result.error) || { code: 'UNKNOWN' };
           showKeyBannerError(error);
           return;
         }
+        if (isStale()) return;
 
         state.apiKey = raw;
         state.models = Array.isArray(result.models) ? result.models : [];
@@ -998,6 +1047,7 @@
         state.previewFor = '';
 
         await persistRememberChoice(raw);
+        if (isStale()) return;
         clearCatalogError();
         hideCatalogSkeleton();
         renderCatalogList({ animate: true });
@@ -1007,6 +1057,7 @@
       });
     } finally {
       state.keyLoading = false;
+      syncRailNav();
     }
   }
 
@@ -1145,6 +1196,14 @@
     updateCatalogMeta();
   }
 
+  function cancelCatalogRefresh() {
+    state.catalogSeq += 1;
+    if (state.catalogStatus === 'loading') {
+      state.catalogStatus = state.models.length > 0 ? 'ready' : 'idle';
+    }
+    if (els.modelSkeleton) els.modelSkeleton.hidden = true;
+  }
+
   async function refreshCatalog() {
     if (state.catalogStatus === 'loading') return;
     const apiKey = state.apiKey;
@@ -1152,12 +1211,14 @@
       showScreen('key');
       return;
     }
+    const seq = ++state.catalogSeq;
+    const isStale = () => seq !== state.catalogSeq || state.apiKey !== apiKey;
     state.catalogStatus = 'loading';
     updateCatalogMeta();
     let skeletonTimer = null;
     if (state.models.length === 0) {
       skeletonTimer = setTimeout(() => {
-        if (state.catalogStatus !== 'loading') return;
+        if (isStale() || state.catalogStatus !== 'loading') return;
         els.modelSkeleton.hidden = false;
         els.modelList.hidden = true;
         els.modelEmpty.hidden = true;
@@ -1172,6 +1233,7 @@
           result = { ok: false, error: { code: 'UNKNOWN' } };
         }
         clearTimeout(skeletonTimer);
+        if (isStale()) return;
         els.modelSkeleton.hidden = true;
 
         if (!result || !result.ok) {
@@ -1206,7 +1268,7 @@
       });
     } finally {
       if (skeletonTimer) clearTimeout(skeletonTimer);
-      els.modelSkeleton.hidden = true;
+      if (!isStale()) els.modelSkeleton.hidden = true;
     }
   }
 
@@ -1393,7 +1455,7 @@
   }
 
   async function goToInstall() {
-    if (state.catalogStatus === 'loading') return;
+    if (state.catalogStatus === 'loading' || state.goingToInstall) return;
     if (!state.selectedModelId || !selectedModel()) {
       clearCatalogError();
       if (state.models.length === 0) {
@@ -1408,15 +1470,32 @@
       return;
     }
 
-    // Re-check tooling when entering the install step.
+    state.goingToInstall = true;
+    if (els.toInstall) els.toInstall.disabled = true;
+    const navSeq = state.navSeq;
+    const modelId = state.selectedModelId;
+    const apiKey = state.apiKey;
+    let ready = false;
     try {
-      const info = await studio.getInfo();
-      readToolingFromInfo(info);
-    } catch {
-      /* keep previous info */
+      // Re-check tooling when entering the install step.
+      try {
+        const info = await studio.getInfo();
+        readToolingFromInfo(info);
+      } catch {
+        /* keep previous info */
+      }
+      // Ignore the response if the user navigated away or changed the model.
+      ready =
+        navSeq === state.navSeq &&
+        state.screen === 'model' &&
+        state.selectedModelId === modelId &&
+        state.apiKey === apiKey;
+    } finally {
+      state.goingToInstall = false;
+      if (els.toInstall) els.toInstall.disabled = false;
     }
+    if (!ready) return;
     if (!state.baseDir) state.baseDir = state.info ? state.info.profileRoot : '';
-    state.mode = 'proxy';
     state.previewFor = '';
     state.preview = null;
     clearInstallError();
@@ -1430,9 +1509,11 @@
   }
 
   async function chooseFolder() {
+    if (state.installing) return;
     els.changeFolder.disabled = true;
     try {
       const result = await studio.chooseFolder();
+      if (state.installing) return;
       if (result && result.ok && result.path) {
         state.baseDir = result.path;
         state.preview = null;
@@ -1444,16 +1525,24 @@
     } catch {
       /* dialog errors are non-fatal */
     } finally {
-      els.changeFolder.disabled = false;
+      if (!state.installing) els.changeFolder.disabled = false;
     }
   }
 
   function handleModeChange() {
+    if (state.installing) return;
     const checked = els.modeInputs.find((input) => input.checked);
     if (!checked) return;
     state.mode = checked.value;
     syncInstallScreen();
     requestPreview();
+  }
+
+  function setInstallOptionsDisabled(disabled) {
+    for (const input of els.modeInputs) input.disabled = disabled;
+    for (const control of [els.bypassPermissions, els.createShortcut, els.changeFolder]) {
+      if (control) control.disabled = disabled;
+    }
   }
 
   async function handleInstall() {
@@ -1481,7 +1570,10 @@
     }
 
     state.installing = true;
+    state.installPayload = payload;
+    setInstallOptionsDisabled(true);
     syncScreenNav();
+    syncRailNav();
     showDepProgress('Проверяю компоненты…');
     try {
       await withLoading(els.installSubmit, 'Устанавливаю профиль…', async () => {
@@ -1503,22 +1595,33 @@
           return;
         }
         hideDepProgress();
-        showDone(result);
+        showDone(result, payload);
       });
     } finally {
       state.installing = false;
+      state.installPayload = null;
+      setInstallOptionsDisabled(false);
       syncScreenNav();
+      syncRailNav();
     }
   }
 
   /* ---------- Done step ---------- */
 
-  function showDone(result) {
+  function showDone(result, sentPayload) {
     state.result = result;
     applyTooling(result.tooling);
     const info = state.info || {};
     const isWin = info.platform === 'win32';
     const claudeFound = Boolean(info.claude && info.claude.found);
+    // Report what was actually installed: the echoed result/payload wins over
+    // live state, so a control flipped mid-install cannot change the summary.
+    const payload = sentPayload || state.installPayload || {};
+    const installedMode = result.mode || payload.mode || state.mode;
+    const bypassOn =
+      result.bypassPermissions !== undefined
+        ? result.bypassPermissions === true
+        : Boolean(payload.bypassPermissions);
 
     state.shortcutPath = result.shortcutPath || '';
 
@@ -1527,12 +1630,12 @@
 
     const proxyPort = result.proxyPort ? `:${result.proxyPort}` : '';
     const modeText =
-      state.mode === 'proxy'
+      installedMode === 'proxy'
         ? `Лаунчер сам поднимет локальный LiteLLM-прокси на 127.0.0.1${proxyPort} и откроет Claude Code.`
         : 'Лаунчер подставит настройки модели и откроет Claude Code.';
     els.doneLead.textContent = `Профиль для ${result.displayName || result.slug} готов. ${modeText}`;
 
-    const failed = failedDepLabels(result.deps, result.tooling || info);
+    const failed = failedDepLabels(result.deps, result.tooling || info, installedMode);
     if (failed.length > 0) {
       els.doneDepsWarning.hidden = false;
       els.doneDepsText.textContent = depsFailureMessage(failed);
@@ -1548,14 +1651,20 @@
     els.launchClaude.disabled = false;
     els.openFolder.disabled = false;
 
-    const bypassOn = Boolean(els.bypassPermissions && els.bypassPermissions.checked);
     const bypassNote = bypassOn
       ? ' Включён режим bypassPermissions — Claude Code не запрашивает подтверждения.'
       : '';
+    const tempWarnings = (Array.isArray(result.warnings) ? result.warnings : [])
+      .map((item) => (item && typeof item.path === 'string' ? item.path : ''))
+      .filter(Boolean);
+    const tempNote =
+      tempWarnings.length > 0
+        ? ` Не удалось удалить временную папку (${tempWarnings.join(', ')}) — удалите её вручную: в ней могут остаться файлы профиля с ключом.`
+        : '';
     if (state.shortcutPath) {
-      els.doneNote.textContent = `Ярлык на рабочем столе: ${state.shortcutPath}.${bypassNote} В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.`;
+      els.doneNote.textContent = `Ярлык на рабочем столе: ${state.shortcutPath}.${bypassNote} В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.${tempNote}`;
     } else {
-      els.doneNote.textContent = `В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.${bypassNote}`;
+      els.doneNote.textContent = `В файле профиля хранится ваш API-ключ — не передавайте папку третьим лицам.${bypassNote}${tempNote}`;
     }
 
     showScreen('done');
@@ -1569,7 +1678,9 @@
   async function handleRetryDeps() {
     if (state.depsRetrying || state.installing) return;
     state.depsRetrying = true;
-    const mode = state.mode;
+    syncScreenNav();
+    syncRailNav();
+    const mode = (state.result && state.result.mode) || state.mode;
     els.doneError.hidden = true;
     els.doneDepsWarning.hidden = false;
     els.doneDepsText.textContent = 'Проверяю компоненты…';
@@ -1589,7 +1700,7 @@
           return;
         }
         applyTooling(result.tooling);
-        const failed = failedDepLabels(result.deps, result.tooling);
+        const failed = failedDepLabels(result.deps, result.tooling, mode);
         if (failed.length > 0) {
           els.doneDepsWarning.hidden = false;
           els.doneDepsText.textContent = depsFailureMessage(failed);
@@ -1605,6 +1716,8 @@
       });
     } finally {
       state.depsRetrying = false;
+      syncScreenNav();
+      syncRailNav();
     }
   }
 
@@ -1727,7 +1840,10 @@
     if (plan.executable) {
       items.push({ title: 'Установщик TokenRouter Studio (EXE)', paths: [plan.executable] });
     }
-    if (items.length === 0) {
+    const diagnostics = Array.isArray(plan.diagnostics)
+      ? plan.diagnostics.filter((entry) => entry && typeof entry.path === 'string' && entry.path)
+      : [];
+    if (items.length === 0 && diagnostics.length === 0) {
       const li = el('li', 'confirm-item');
       li.appendChild(
         el(
@@ -1752,13 +1868,69 @@
       li.appendChild(paths);
       els.uninstallList.appendChild(li);
     }
+    if (diagnostics.length > 0) {
+      const li = el('li', 'confirm-item');
+      li.appendChild(
+        el(
+          'span',
+          'confirm-item-title',
+          'Пропущено: не подтверждено как файлы TokenRouter Studio — эти пути удалять не будем',
+        ),
+      );
+      const paths = el('ul', 'confirm-paths');
+      for (const entry of diagnostics) {
+        const pathItem = el('li');
+        pathItem.appendChild(el('code', '', entry.path));
+        paths.appendChild(pathItem);
+      }
+      li.appendChild(paths);
+      els.uninstallList.appendChild(li);
+    }
+    if (items.length === 0) {
+      const li = el('li', 'confirm-item');
+      li.appendChild(el('span', 'confirm-item-title', 'Удалять нечего — подтверждённых целей нет.'));
+      els.uninstallList.insertBefore(li, els.uninstallList.firstChild);
+      els.uninstallConfirm.disabled = true;
+      return;
+    }
     els.uninstallConfirm.disabled = false;
+  }
+
+  async function loadUninstallPreview() {
+    state.uninstallPlan = null;
+    state.uninstallToken = '';
+    els.uninstallConfirm.disabled = true;
+    const loading = el('li', 'confirm-item');
+    loading.appendChild(el('span', 'confirm-item-title', 'Проверяю, что будет удалено…'));
+    els.uninstallList.replaceChildren(loading);
+    let result;
+    try {
+      result = await studio.uninstallPreview();
+    } catch {
+      result = null;
+    }
+    if (!els.uninstallDialog.open) return false;
+    if (!result || !result.ok) {
+      state.uninstallError = (result && result.error) || { code: 'UNINSTALL_FAILED' };
+      noteError(state.uninstallError, 'app:uninstallPreview');
+      els.uninstallList.replaceChildren();
+      showUninstallError(describeError(state.uninstallError.code, 'uninstall'));
+      return false;
+    }
+    state.uninstallPlan = result.plan;
+    state.uninstallToken = typeof result.planToken === 'string' ? result.planToken : '';
+    renderUninstallPlan(result.plan);
+    return true;
   }
 
   async function openUninstallDialog() {
     if (!els.uninstallDialog || state.uninstalling) return;
+    // The key check or any other modal/busy operation owns the UI: do not
+    // open a second dialog on top of it from the rail or a shortcut.
+    if (state.keyLoading || railLocked()) return;
     state.uninstallTrigger = els.uninstallOpen || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     state.uninstallPlan = null;
+    state.uninstallToken = '';
     state.uninstalling = false;
     clearUninstallError();
     els.uninstallConfirm.disabled = true;
@@ -1769,23 +1941,7 @@
     if (typeof els.uninstallDialog.showModal === 'function') els.uninstallDialog.showModal();
     else els.uninstallDialog.setAttribute('open', '');
     els.uninstallCancel.focus();
-
-    let result;
-    try {
-      result = await studio.uninstallPreview();
-    } catch {
-      result = null;
-    }
-    if (!els.uninstallDialog.open) return;
-    if (!result || !result.ok) {
-      state.uninstallError = (result && result.error) || { code: 'UNINSTALL_FAILED' };
-      noteError(state.uninstallError, 'app:uninstallPreview');
-      els.uninstallList.replaceChildren();
-      showUninstallError(describeError(state.uninstallError.code, 'uninstall'));
-      return;
-    }
-    state.uninstallPlan = result.plan;
-    renderUninstallPlan(result.plan);
+    await loadUninstallPreview();
   }
 
   function closeUninstallDialog() {
@@ -1846,7 +2002,7 @@
     try {
       await withLoading(els.uninstallConfirm, 'Удаляю…', async () => {
         try {
-          result = await studio.uninstall({ confirm: true });
+          result = await studio.uninstall({ confirm: true, planToken: state.uninstallToken });
         } catch {
           result = { ok: false, error: { code: 'UNINSTALL_FAILED' } };
         }
@@ -1861,6 +2017,9 @@
       state.uninstallError = (result && result.error) || { code: 'UNINSTALL_FAILED' };
       noteError(state.uninstallError, 'app:uninstall');
       showUninstallError(describeError(state.uninstallError.code, 'uninstall'));
+      if (state.uninstallError.code === 'PLAN_CHANGED') {
+        await loadUninstallPreview();
+      }
       els.uninstallConfirm.focus();
       return;
     }
@@ -2036,7 +2195,9 @@
   async function refreshProxyStatus(dir) {
     const profile = profileByDir(dir);
     if (!profile || profile.mode !== 'proxy' || !profile.port) return;
-    const token = ++state.profileLoadSeq;
+    // Отдельный счётчик: обновление статуса прокси не должно отменять
+    // выполняющуюся загрузку списка профилей (и наоборот).
+    const token = ++state.proxyProbeSeq;
     state.profileProbe[dir] = token;
     state.profileLoadingStatus[dir] = true;
     syncProfileCard(dir);
@@ -2262,6 +2423,28 @@
     syncProfileCard(dir);
   }
 
+  function applyProfileResultButtonState(dir, actionsEl) {
+    const busy = state.profileBusy[dir] || '';
+    const locked =
+      Boolean(busy) ||
+      Boolean(state.installing || state.uninstalling) ||
+      Boolean(state.components && state.components.busy);
+    for (const button of actionsEl.querySelectorAll('button[data-action]')) {
+      const action = button.dataset.action;
+      button.disabled = locked;
+      const isBusy =
+        Boolean(busy) && (busy === action || (busy === 'test' && action === 'test-confirm'));
+      button.classList.toggle('is-loading', isBusy);
+      if (isBusy) button.setAttribute('aria-busy', 'true');
+      else button.removeAttribute('aria-busy');
+      const labelEl = button.querySelector('.btn-label');
+      if (labelEl) {
+        const baseLabel = button.dataset.label || '';
+        labelEl.textContent = isBusy && ACTION_BUSY_LABELS[action] ? ACTION_BUSY_LABELS[action] : baseLabel;
+      }
+    }
+  }
+
   function fillProfileResult(card, dir) {
     const box = card.querySelector('.profile-result');
     if (!box) return;
@@ -2272,28 +2455,28 @@
       box.hidden = true;
       box.className = 'profile-result';
       if (textEl) textEl.textContent = '';
-      if (actionsEl) actionsEl.replaceChildren();
+      if (actionsEl) {
+        actionsEl.replaceChildren();
+        delete actionsEl.dataset.kind;
+      }
       return;
     }
     box.hidden = false;
     box.className = `profile-result tone-${res.tone || 'info'}`;
     if (textEl) textEl.textContent = res.text;
     if (actionsEl) {
-      actionsEl.replaceChildren();
-      if (res.kind === 'test-confirm') {
-        if (!actionsEl.querySelector('button[data-action="test-confirm"]')) {
-          const confirmBtn = makeActionButton('btn btn-primary btn-sm', 'test-confirm', 'Отправить запрос');
-          const cancelBtn = makeActionButton('btn btn-ghost btn-sm', 'test-cancel', 'Отмена');
-          const locked =
-            Boolean(state.profileBusy[dir]) ||
-            Boolean(state.installing || state.uninstalling) ||
-            Boolean(state.components && state.components.busy);
-          confirmBtn.disabled = locked;
-          cancelBtn.disabled = locked;
-          actionsEl.appendChild(confirmBtn);
-          actionsEl.appendChild(cancelBtn);
+      const kind = res.kind === 'test-confirm' ? 'test-confirm' : '';
+      // Rebuild the action buttons only when the result kind changes; keeping
+      // the same nodes lets syncProfileCard's busy-state loop reach them.
+      if (actionsEl.dataset.kind !== kind) {
+        actionsEl.replaceChildren();
+        actionsEl.dataset.kind = kind;
+        if (kind === 'test-confirm') {
+          actionsEl.appendChild(makeActionButton('btn btn-primary btn-sm', 'test-confirm', 'Отправить запрос'));
+          actionsEl.appendChild(makeActionButton('btn btn-ghost btn-sm', 'test-cancel', 'Отмена'));
         }
       }
+      applyProfileResultButtonState(dir, actionsEl);
     }
   }
 
@@ -2817,6 +3000,79 @@
     for (const radio of els.rebuildModeInputs) radio.disabled = disabled;
   }
 
+  function setRebuildCancelDisabled(disabled) {
+    if (els.rebuildCancel) els.rebuildCancel.disabled = disabled;
+  }
+
+  async function loadRebuildCatalog(dir, seq) {
+    const profile = profileByDir(dir);
+    const currentId = profile ? profile.modelId : '';
+    state.rebuild.loading = true;
+    els.rebuildError.hidden = true;
+    els.rebuildError.textContent = '';
+    if (els.rebuildRetry) {
+      els.rebuildRetry.hidden = true;
+      els.rebuildRetry.disabled = false;
+    }
+    els.rebuildModel.replaceChildren();
+    els.rebuildCatalogHint.textContent = 'Загружаю каталог моделей…';
+    els.rebuildCatalogHint.hidden = false;
+    setRebuildControlsDisabled(true);
+
+    let result;
+    try {
+      result = await studio.profileCatalog(dir);
+    } catch {
+      result = { ok: false, error: { code: 'NETWORK' } };
+    }
+    if (seq !== state.rebuild.seq) return;
+    state.rebuild.loading = false;
+    if (!els.rebuildDialog.open && !els.rebuildDialog.hasAttribute('open')) return;
+    if (!result || !result.ok) {
+      const error = (result && result.error) || { code: 'NETWORK' };
+      noteError(error, 'profiles:catalog');
+      els.rebuildCatalogHint.hidden = true;
+      const noKey = error.code === 'KEY_MISSING' || error.code === 'NO_KEY';
+      const message = noKey
+        ? 'В профиле не найден API-ключ — каталог моделей недоступен. Сначала обновите API-ключ.'
+        : describeError(error.code, 'rebuild');
+      els.rebuildError.textContent = message;
+      els.rebuildError.hidden = false;
+      // Controls stay disabled until a catalog is loaded; a transient failure
+      // offers a retry button instead of leaving the dialog stuck.
+      if (!noKey && els.rebuildRetry) {
+        els.rebuildRetry.hidden = false;
+        els.rebuildRetry.disabled = false;
+      }
+      announce(message);
+      return;
+    }
+    const models = Array.isArray(result.models) ? result.models : [];
+    state.rebuild.models = models;
+    fillRebuildModels(models, currentId);
+    setRebuildControlsDisabled(false);
+    let time = '';
+    if (result.fetchedAt) {
+      const date = new Date(result.fetchedAt);
+      if (!Number.isNaN(date.getTime())) {
+        time = ` · обновлён в ${date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
+      }
+    }
+    els.rebuildCatalogHint.textContent = `Каталог TokenRouter · моделей: ${models.length}${time}`;
+    els.rebuildCatalogHint.hidden = false;
+    els.rebuildModel.focus();
+  }
+
+  async function handleRebuildRetry() {
+    if (!els.rebuildDialog || state.rebuild.busy || state.rebuild.loading) return;
+    const dir = state.rebuild.dir;
+    if (!dir || !profileByDir(dir)) return;
+    state.rebuild.seq += 1;
+    const seq = state.rebuild.seq;
+    if (els.rebuildRetry) els.rebuildRetry.disabled = true;
+    await loadRebuildCatalog(dir, seq);
+  }
+
   async function openRebuildDialog(dir, trigger) {
     if (!els.rebuildDialog || state.rebuild.busy) return;
     const profile = profileByDir(dir);
@@ -2833,9 +3089,9 @@
     els.rebuildError.textContent = '';
     els.rebuildDanger.hidden = true;
     els.rebuildDangerText.textContent = '';
+    if (els.rebuildRetry) els.rebuildRetry.hidden = true;
     els.rebuildModel.replaceChildren();
-    els.rebuildCatalogHint.textContent = 'Загружаю каталог моделей…';
-    els.rebuildCatalogHint.hidden = false;
+    setRebuildCancelDisabled(false);
     setRebuildControlsDisabled(true);
     for (const radio of els.rebuildModeInputs) {
       radio.checked = radio.value === (profile.mode === 'proxy' ? 'proxy' : 'direct');
@@ -2843,43 +3099,7 @@
     if (typeof els.rebuildDialog.showModal === 'function') els.rebuildDialog.showModal();
     else els.rebuildDialog.setAttribute('open', '');
     syncRailNav();
-
-    let result;
-    try {
-      result = await studio.profileCatalog(dir);
-    } catch {
-      result = { ok: false, error: { code: 'NETWORK' } };
-    }
-    if (seq !== state.rebuild.seq) return;
-    state.rebuild.loading = false;
-    if (!els.rebuildDialog.open && !els.rebuildDialog.hasAttribute('open')) return;
-    if (!result || !result.ok) {
-      const error = (result && result.error) || { code: 'NETWORK' };
-      noteError(error, 'profiles:catalog');
-      els.rebuildCatalogHint.hidden = true;
-      const message =
-        error.code === 'KEY_MISSING' || error.code === 'NO_KEY'
-          ? 'В профиле не найден API-ключ — каталог моделей недоступен. Сначала обновите API-ключ.'
-          : describeError(error.code, 'rebuild');
-      els.rebuildError.textContent = message;
-      els.rebuildError.hidden = false;
-      announce(message);
-      return;
-    }
-    const models = Array.isArray(result.models) ? result.models : [];
-    state.rebuild.models = models;
-    fillRebuildModels(models, profile.modelId);
-    setRebuildControlsDisabled(false);
-    let time = '';
-    if (result.fetchedAt) {
-      const date = new Date(result.fetchedAt);
-      if (!Number.isNaN(date.getTime())) {
-        time = ` · обновлён в ${date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
-      }
-    }
-    els.rebuildCatalogHint.textContent = `Каталог TokenRouter · моделей: ${models.length}${time}`;
-    els.rebuildCatalogHint.hidden = false;
-    els.rebuildModel.focus();
+    await loadRebuildCatalog(dir, seq);
   }
 
   function closeRebuildDialog(returnValue) {
@@ -2894,6 +3114,8 @@
     state.rebuild.models = [];
     state.rebuild.loading = false;
     els.rebuildModel.replaceChildren();
+    if (els.rebuildRetry) els.rebuildRetry.hidden = true;
+    setRebuildCancelDisabled(false);
     const trigger = state.rebuildTrigger;
     state.rebuildTrigger = null;
     if (trigger && document.contains(trigger)) trigger.focus();
@@ -2930,6 +3152,8 @@
       return;
     }
     state.rebuild.busy = true;
+    setRebuildControlsDisabled(true);
+    setRebuildCancelDisabled(true);
     syncRailNav();
     let result;
     await withLoading(els.rebuildSubmit, 'Пересобираю профиль…', async () => {
@@ -2940,8 +3164,11 @@
       }
     });
     state.rebuild.busy = false;
+    setRebuildCancelDisabled(false);
+    const stillOpen = els.rebuildDialog.open || els.rebuildDialog.hasAttribute('open');
+    if (stillOpen) setRebuildControlsDisabled(!(state.rebuild.models && state.rebuild.models.length));
     syncRailNav();
-    if (!els.rebuildDialog.open && !els.rebuildDialog.hasAttribute('open')) return;
+    if (!stillOpen) return;
     if (!result || !result.ok) {
       const error = (result && result.error) || { code: 'REBUILD_FAILED' };
       noteError(error, 'profiles:rebuild');
@@ -2963,13 +3190,21 @@
     if (result.shortcutFailed) {
       parts.push('Ярлык на рабочем столе обновить не удалось — нажмите «Пересоздать ярлык».');
     }
+    const tempWarnings = (Array.isArray(result.warnings) ? result.warnings : [])
+      .map((item) => (item && typeof item.path === 'string' ? item.path : ''))
+      .filter(Boolean);
+    if (tempWarnings.length > 0) {
+      parts.push(
+        `Не удалось удалить временную папку (${tempWarnings.join(', ')}) — удалите её вручную: в ней могут остаться файлы профиля с ключом.`,
+      );
+    }
     const failed = failedDepLabels(result.deps, result.tooling, result.mode || mode);
     if (failed.length > 0) {
       parts.push(
         `Не удалось автоматически установить: ${failed.join(', ')}. Откройте «Компоненты» и нажмите «Проверить и починить».`,
       );
     }
-    const tone = failed.length > 0 || result.shortcutFailed ? 'warn' : 'ok';
+    const tone = failed.length > 0 || result.shortcutFailed || tempWarnings.length > 0 ? 'warn' : 'ok';
     await loadProfiles({ silent: true });
     setProfileResult(result.dir, tone, parts.join(' '));
     announce(parts[0]);
@@ -3021,29 +3256,15 @@
     }
   }
 
-  async function openDeleteDialog(dir, trigger) {
-    if (!els.profileDeleteDialog || state.profileDelete.busy) return;
-    const profile = profileByDir(dir);
-    if (!profile) return;
-    state.profileDelete.dir = dir;
-    state.profileDelete.name = profile.displayName || profile.slug || dir;
+  async function loadProfileDeletePreview(dir) {
     state.profileDelete.plan = null;
-    state.profileDelete.busy = false;
-    state.profileDeleteTrigger = trigger || document.activeElement;
-    els.profileDeleteLead.textContent = `Профиль «${state.profileDelete.name}» будет удалён без возможности восстановления.`;
+    state.profileDelete.token = '';
     els.profileDeleteError.hidden = true;
     els.profileDeleteErrorText.textContent = '';
     const loading = el('li', 'confirm-item');
     loading.appendChild(el('span', 'confirm-item-title', 'Проверяю файлы профиля…'));
     els.profileDeleteList.replaceChildren(loading);
     els.profileDeleteConfirm.disabled = true;
-    if (typeof els.profileDeleteDialog.showModal === 'function') {
-      els.profileDeleteDialog.showModal();
-    } else {
-      els.profileDeleteDialog.setAttribute('open', '');
-    }
-    syncRailNav();
-    els.profileDeleteCancel.focus();
     let result;
     try {
       result = await studio.deleteProfilePreview(dir);
@@ -3063,12 +3284,40 @@
     const plan = result.plan || null;
     const view = result.view || null;
     state.profileDelete.plan = plan;
+    state.profileDelete.token = typeof result.planToken === 'string' ? result.planToken : '';
     if (view && view.displayName) {
       state.profileDelete.name = view.displayName;
       els.profileDeleteLead.textContent = `Профиль «${view.displayName}» будет удалён без возможности восстановления.`;
     }
     renderDeletePlan(plan);
     els.profileDeleteConfirm.disabled = !(plan && plan.allowed);
+  }
+
+  async function openDeleteDialog(dir, trigger) {
+    if (!els.profileDeleteDialog || state.profileDelete.busy) return;
+    const profile = profileByDir(dir);
+    if (!profile) return;
+    state.profileDelete.dir = dir;
+    state.profileDelete.name = profile.displayName || profile.slug || dir;
+    state.profileDelete.plan = null;
+    state.profileDelete.token = '';
+    state.profileDelete.busy = false;
+    state.profileDeleteTrigger = trigger || document.activeElement;
+    els.profileDeleteLead.textContent = `Профиль «${state.profileDelete.name}» будет удалён без возможности восстановления.`;
+    els.profileDeleteError.hidden = true;
+    els.profileDeleteErrorText.textContent = '';
+    const loading = el('li', 'confirm-item');
+    loading.appendChild(el('span', 'confirm-item-title', 'Проверяю файлы профиля…'));
+    els.profileDeleteList.replaceChildren(loading);
+    els.profileDeleteConfirm.disabled = true;
+    if (typeof els.profileDeleteDialog.showModal === 'function') {
+      els.profileDeleteDialog.showModal();
+    } else {
+      els.profileDeleteDialog.setAttribute('open', '');
+    }
+    syncRailNav();
+    els.profileDeleteCancel.focus();
+    await loadProfileDeletePreview(dir);
   }
 
   function closeProfileDeleteDialog(returnValue) {
@@ -3082,6 +3331,7 @@
     const trigger = state.profileDeleteTrigger;
     state.profileDeleteTrigger = null;
     state.profileDelete.plan = null;
+    state.profileDelete.token = '';
     state.profileDelete.dir = '';
     state.profileDelete.name = '';
     els.profileDeleteList.replaceChildren();
@@ -3106,7 +3356,7 @@
     let result;
     await withLoading(els.profileDeleteConfirm, 'Удаляю профиль…', async () => {
       try {
-        result = await studio.deleteProfile({ dir, confirm: true });
+        result = await studio.deleteProfile({ dir, confirm: true, planToken: state.profileDelete.token || '' });
       } catch {
         result = { ok: false, error: { code: 'DELETE_FAILED' } };
       }
@@ -3118,8 +3368,15 @@
       const error = (result && result.error) || { code: 'DELETE_FAILED' };
       noteError(error, 'profiles:delete');
       const message = describeError(error.code, 'delete');
-      els.profileDeleteErrorText.textContent = message;
-      els.profileDeleteError.hidden = false;
+      if (error.code === 'PLAN_CHANGED') {
+        await loadProfileDeletePreview(dir);
+        if (state.profileDelete.dir !== dir) return;
+        els.profileDeleteErrorText.textContent = message;
+        els.profileDeleteError.hidden = false;
+      } else {
+        els.profileDeleteErrorText.textContent = message;
+        els.profileDeleteError.hidden = false;
+      }
       announce(message);
       syncRailNav();
       return;
@@ -3211,29 +3468,36 @@
     els.componentsProgress.hidden = true;
     els.componentsProgress.textContent = '';
     els.componentsRepair.disabled = true;
+    els.componentsClose.disabled = true;
+    els.componentsRecheck.disabled = true;
     syncRailNav();
-    let result;
     try {
-      result = await studio.diagnoseComponents();
-    } catch {
-      result = { ok: false, error: { code: 'DIAGNOSE_FAILED' } };
-    }
-    state.components.busy = '';
-    if (!els.componentsDialog.open && !els.componentsDialog.hasAttribute('open')) return;
-    if (!result || !result.ok) {
-      const error = (result && result.error) || { code: 'DIAGNOSE_FAILED' };
-      noteError(error, 'components:diagnose');
-      state.components.diagnosis = null;
-      els.componentsList.replaceChildren();
-      els.componentsErrorText.textContent = describeError(error.code, 'components');
-      els.componentsError.hidden = false;
-      els.componentsRepair.disabled = true;
+      let result;
+      try {
+        result = await studio.diagnoseComponents();
+      } catch {
+        result = { ok: false, error: { code: 'DIAGNOSE_FAILED' } };
+      }
+      state.components.busy = '';
+      if (!els.componentsDialog.open && !els.componentsDialog.hasAttribute('open')) return;
+      if (!result || !result.ok) {
+        const error = (result && result.error) || { code: 'DIAGNOSE_FAILED' };
+        noteError(error, 'components:diagnose');
+        state.components.diagnosis = null;
+        els.componentsList.replaceChildren();
+        els.componentsErrorText.textContent = describeError(error.code, 'components');
+        els.componentsError.hidden = false;
+        els.componentsRepair.disabled = true;
+        return;
+      }
+      state.components.diagnosis = result.diagnosis || null;
+      renderComponentsDiagnosis(state.components.diagnosis);
+    } finally {
+      state.components.busy = '';
+      els.componentsClose.disabled = false;
+      els.componentsRecheck.disabled = false;
       syncRailNav();
-      return;
     }
-    state.components.diagnosis = result.diagnosis || null;
-    renderComponentsDiagnosis(state.components.diagnosis);
-    syncRailNav();
   }
 
   async function openComponentsDialog(trigger) {
@@ -3317,21 +3581,54 @@
           return;
         }
         applyTooling(result.tooling);
-        state.components.diagnosis = result.diagnosis || state.components.diagnosis;
-        renderComponentsDiagnosis(state.components.diagnosis);
+        if (!els.componentsDialog.open && !els.componentsDialog.hasAttribute('open')) return;
+        // The repair result must carry a fresh diagnosis. If the main process
+        // could not produce one, re-check explicitly instead of keeping the
+        // pre-repair diagnosis on screen as if it were current.
+        let freshDiagnosis =
+          result.diagnosis && typeof result.diagnosis === 'object' ? result.diagnosis : null;
+        if (!freshDiagnosis) {
+          try {
+            const recheck = await studio.diagnoseComponents();
+            if (recheck && recheck.ok && recheck.diagnosis && typeof recheck.diagnosis === 'object') {
+              freshDiagnosis = recheck.diagnosis;
+            }
+          } catch {
+            freshDiagnosis = null;
+          }
+        }
+        if (!els.componentsDialog.open && !els.componentsDialog.hasAttribute('open')) return;
         const failed = failedDepLabels(result.deps, result.tooling, 'proxy');
+        if (!freshDiagnosis) {
+          state.components.diagnosis = null;
+          renderComponentsDiagnosis(null);
+          els.componentsErrorText.textContent =
+            'Компоненты установлены, но проверить их состояние после починки не удалось. Нажмите «Проверить ещё раз», чтобы увидеть актуальный результат.';
+          els.componentsError.hidden = false;
+          announce(els.componentsErrorText.textContent);
+          return;
+        }
+        state.components.diagnosis = freshDiagnosis;
+        renderComponentsDiagnosis(state.components.diagnosis);
         if (failed.length > 0) {
           els.componentsErrorText.textContent = `Не удалось автоматически установить: ${failed.join(', ')}. Проверьте подключение к интернету и нажмите «Проверить и починить» ещё раз.`;
           els.componentsError.hidden = false;
           announce(els.componentsErrorText.textContent);
+        } else if (freshDiagnosis.needsRepair) {
+          els.componentsErrorText.textContent =
+            'Починка завершена, но часть компонентов всё ещё требует внимания. Нажмите «Проверить ещё раз».';
+          els.componentsError.hidden = false;
+          announce(els.componentsErrorText.textContent);
         } else {
-          els.componentsProgress.hidden = true;
-          els.componentsProgress.textContent = '';
           announce('Компоненты проверены и починены.');
         }
       });
     } finally {
       state.components.busy = '';
+      // The progress line is transient: every terminal path (success, failed
+      // steps, error) must leave only the error notice or the fresh diagnosis.
+      els.componentsProgress.hidden = true;
+      els.componentsProgress.textContent = '';
       if (els.componentsDialog.open || els.componentsDialog.hasAttribute('open')) {
         els.componentsClose.disabled = false;
         els.componentsRecheck.disabled = false;
@@ -3576,10 +3873,15 @@
     });
 
     els.forgetKey.addEventListener('click', async () => {
+      let result = null;
       try {
-        await studio.forgetKey();
+        result = await studio.forgetKey();
       } catch {
-        /* ignore */
+        result = null;
+      }
+      if (!result || result.ok !== true) {
+        announce('Не удалось удалить сохранённый ключ с устройства. Закройте программы, которые могут использовать файл, и попробуйте снова.');
+        return;
       }
       if (state.info) state.info.hasSavedKey = false;
       els.forgetKey.hidden = true;
@@ -3811,6 +4113,9 @@
         els.rebuildError.textContent = '';
         els.rebuildDanger.hidden = true;
         els.rebuildDangerText.textContent = '';
+        if (els.rebuildRetry) els.rebuildRetry.hidden = true;
+        setRebuildCancelDisabled(false);
+        setRebuildControlsDisabled(false);
         if (trigger && document.contains(trigger)) trigger.focus();
         syncRailNav();
       });
@@ -3825,6 +4130,9 @@
     }
     if (els.rebuildSubmit) {
       els.rebuildSubmit.addEventListener('click', handleRebuildSubmit);
+    }
+    if (els.rebuildRetry) {
+      els.rebuildRetry.addEventListener('click', handleRebuildRetry);
     }
     if (els.rebuildModel) {
       els.rebuildModel.addEventListener('change', () => {
@@ -3844,6 +4152,7 @@
         state.profileDeleteTrigger = null;
         state.profileDelete.busy = false;
         state.profileDelete.plan = null;
+        state.profileDelete.token = '';
         state.profileDelete.dir = '';
         state.profileDelete.name = '';
         els.profileDeleteList.replaceChildren();

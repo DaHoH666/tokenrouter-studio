@@ -162,8 +162,13 @@ function isAllowedExternalUrl(url, { owner = OWNER, repo = REPO } = {}) {
 
 function maskHome(text, homeDir) {
   if (typeof text !== 'string') return '';
-  if (typeof homeDir !== 'string' || homeDir.length < 3) return text;
-  const escaped = homeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (typeof homeDir !== 'string') return text;
+  const trimmed = homeDir.replace(/[\\/]+$/, '');
+  if (trimmed.length < 3) return text;
+  // Скрывает домашний каталог в любом написании: C:\Users\X, C:/Users/X,
+  // c:\users\x (Windows) и экранированный вариант из JSON (C:\\Users\\X).
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  const escaped = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(?:[\\\\/]|\\\\\\\\|\\\\/)+');
   return text.replace(new RegExp(escaped, process.platform === 'win32' ? 'gi' : 'g'), '~');
 }
 

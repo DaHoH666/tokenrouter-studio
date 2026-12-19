@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isValidKeyShape, isValidModelId } = require('./tokenrouter');
+const { isVerifiedProfileDir } = require('./uninstaller');
 
 const MASTER_KEY_PATTERN = /^sk-[a-f0-9]{24,128}$/;
 const MODES = ['direct', 'proxy'];
@@ -59,6 +60,8 @@ function friendlyName(modelId) {
   return `${words.join(' ') || modelId}${free ? ' (free)' : ''}`;
 }
 
+const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+
 function sanitizeSlug(modelId) {
   const slug = String(modelId || '')
     .toLowerCase()
@@ -69,13 +72,69 @@ function sanitizeSlug(modelId) {
   return slug || 'model';
 }
 
+/**
+ * Hash-qualified folder name for models whose readable slug collides with a
+ * different model (the readable slug is lossy: "a/b-c" and "a-b/c" both become
+ * "a-b-c"). Derived from the full model id, so it is stable across installs.
+ */
+function slugWithHash(modelId) {
+  const raw = String(modelId || '');
+  const base = sanitizeSlug(raw).slice(0, 32).replace(/-+$/g, '') || 'model';
+  const hash = crypto.createHash('sha256').update(`tokenrouter-studio-slug:${raw}`).digest('hex').slice(0, 8);
+  return `${base}-${hash}`;
+}
+
+/**
+ * Picks the profile folder name for modelId inside rootDir. The readable slug
+ * is reused when the folder is free or already holds a verified profile of the
+ * same model (reinstall / rebuild). When it holds a different model, a
+ * deterministic hash-qualified slug is used instead so two models with
+ * colliding slugs can both be installed. Returns '' when no safe name is free.
+ */
+function resolveProfileSlug(rootDir, modelId, options = {}) {
+  const {
+    existsSync = (p) => fs.existsSync(p),
+    lstatSync = (p) => fs.lstatSync(p),
+    verify = (dir) => isVerifiedProfileDir(dir, { expectedModelId: modelId }),
+  } = options;
+  if (typeof rootDir !== 'string' || !rootDir || !isValidModelId(modelId)) return '';
+  const candidates = [sanitizeSlug(modelId), slugWithHash(modelId)];
+  for (const candidate of candidates) {
+    if (!SLUG_PATTERN.test(candidate)) continue;
+    const dir = path.join(rootDir, candidate);
+    let exists = false;
+    try {
+      exists = Boolean(existsSync(dir));
+    } catch {
+      exists = true;
+    }
+    if (!exists) return candidate;
+    let stat = null;
+    try {
+      stat = lstatSync(dir);
+    } catch {
+      stat = null;
+    }
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    let verified = false;
+    try {
+      verified = Boolean(verify(dir));
+    } catch {
+      verified = false;
+    }
+    if (verified) return candidate;
+  }
+  return '';
+}
+
 function stripControlChars(text) {
   return String(text).replace(/[\r\n\t]+/g, ' ').trim();
 }
 
 function proxyPortFor(modelId) {
-  const slug = sanitizeSlug(modelId);
-  const digest = crypto.createHash('sha256').update(`tokenrouter-studio-port:${slug}`).digest();
+  // Derived from the full model id, not the lossy slug: two different models
+  // whose slugs collide must never share a port.
+  const digest = crypto.createHash('sha256').update(`tokenrouter-studio-port:${String(modelId)}`).digest();
   const span = PROXY_PORT_MAX - PROXY_PORT_MIN + 1;
   return PROXY_PORT_MIN + (digest.readUInt32BE(0) % span);
 }
@@ -85,6 +144,13 @@ function normalizePort(port, fallbackSeed) {
   return proxyPortFor(fallbackSeed || 'model');
 }
 
+function normalizeExplicitPort(port) {
+  if (!Number.isInteger(port) || port < PROXY_PORT_MIN || port > PROXY_PORT_MAX) {
+    throw new Error('INVALID_PORT');
+  }
+  return port;
+}
+
 // The local proxy master key is derived from the TokenRouter key and the
 // model, so reinstalling the same profile keeps the same key (a running proxy
 // from the previous install keeps accepting Claude Code) without storing
@@ -92,7 +158,7 @@ function normalizePort(port, fallbackSeed) {
 function deriveMasterKey(apiKey, modelId) {
   const digest = crypto
     .createHmac('sha256', String(apiKey))
-    .update(`tokenrouter-studio-master-key:${sanitizeSlug(modelId)}`)
+    .update(`tokenrouter-studio-master-key:${String(modelId)}`)
     .digest('hex');
   return `sk-${digest.slice(0, 48)}`;
 }
@@ -105,11 +171,15 @@ function sanitizeForShellComment(text) {
   return stripControlChars(text).replace(/[`$"\\]/g, '');
 }
 
-function buildSettings({ modelId, apiKey, mode, bypassPermissions }) {
+function buildSettings({ modelId, apiKey, mode, bypassPermissions, port }) {
   const displayName = friendlyName(modelId);
   const direct = mode === 'direct';
+  // The proxy port is the single value resolved for this profile (explicitly
+  // allocated when a deterministic port is taken); config.yaml, proxy.cmd,
+  // the launchers and the settings URL must all agree on it.
+  const proxyPort = direct ? 0 : normalizePort(port, modelId);
   const env = {
-    ANTHROPIC_BASE_URL: direct ? 'https://api.tokenrouter.com' : `http://127.0.0.1:${proxyPortFor(modelId)}`,
+    ANTHROPIC_BASE_URL: direct ? 'https://api.tokenrouter.com' : `http://127.0.0.1:${proxyPort}`,
     ANTHROPIC_MODEL: modelId,
     ANTHROPIC_SMALL_FAST_MODEL: modelId,
     ANTHROPIC_DEFAULT_SONNET_MODEL: modelId,
@@ -154,12 +224,12 @@ function buildEnvFile({ apiKey, masterKey }) {
   ].join('\n');
 }
 
-function buildProxyConfig(modelId) {
+function buildProxyConfig(modelId, port) {
   const isDeepSeek = modelId.toLowerCase().startsWith('deepseek/');
-  const port = proxyPortFor(modelId);
+  const portValue = normalizePort(port, proxyPortFor(modelId));
   const lines = [
     '# TokenRouter Studio — локальный LiteLLM-прокси для Claude Code.',
-    `# Claude Code -> 127.0.0.1:${port} -> https://api.tokenrouter.com/v1`,
+    `# Claude Code -> 127.0.0.1:${portValue} -> https://api.tokenrouter.com/v1`,
     '# Префикс hosted_vllm/ обязателен: он держит запросы на /v1/chat/completions.',
     'model_list:',
     `  - model_name: ${JSON.stringify(modelId)}`,
@@ -217,11 +287,9 @@ function claudeEnvCleanupCmdLines() {
 
 function claudeDetectCmdLines() {
   return [
-    'where claude >nul 2>nul',
-    'if not errorlevel 1 (',
-    '  set "CLAUDE=claude"',
-    '  goto :run',
-    ')',
+    'set "CLAUDE="',
+    'for /f "delims=" %%i in (\'where claude 2^>nul\') do if not defined CLAUDE if exist "%%i" set "CLAUDE=%%i"',
+    'if defined CLAUDE goto :run',
     'if exist "%USERPROFILE%\\.local\\bin\\claude.exe" (',
     '  set "CLAUDE=%USERPROFILE%\\.local\\bin\\claude.exe"',
     '  goto :run',
@@ -234,9 +302,17 @@ function claudeRunTailCmdLines(echoLine) {
   return [
     ':run',
     echoLine,
-    'echo [*] Profile: %PROFILE%',
+    'echo [*] Profile: "%PROFILE%"',
     'echo.',
+    'set "CLAUDE_SHIM="',
+    'for %%i in ("%CLAUDE%") do if /i "%%~xi"==".cmd" set "CLAUDE_SHIM=1"',
+    'for %%i in ("%CLAUDE%") do if /i "%%~xi"==".bat" set "CLAUDE_SHIM=1"',
+    'if defined CLAUDE_SHIM goto :run_shim',
     '"%CLAUDE%" --settings "%PROFILE%" %*',
+    'goto :after_run',
+    ':run_shim',
+    'call "%CLAUDE%" --settings "%PROFILE%" %*',
+    ':after_run',
     'set "RC=%ERRORLEVEL%"',
     'if not "%RC%"=="0" (',
     '  echo.',
@@ -246,7 +322,7 @@ function claudeRunTailCmdLines(echoLine) {
     'exit /b %RC%',
     '',
     ':no_profile',
-    'echo [x] Profile not found: %PROFILE%',
+    'echo [x] Profile not found: "%PROFILE%"',
     'pause',
     'exit /b 1',
     '',
@@ -257,6 +333,29 @@ function claudeRunTailCmdLines(echoLine) {
     'pause',
     'exit /b 1',
     '',
+  ];
+}
+
+function proxyOwnerCheckCmdLines() {
+  const script = [
+    '$ok = $false;',
+    'try {',
+    '$c = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort %PORT% -State Listen -ErrorAction Stop | Select-Object -First 1;',
+    'if ($c) {',
+    '$p = Get-CimInstance Win32_Process -Filter (\'ProcessId=\' + $c.OwningProcess) -ErrorAction Stop;',
+    '$names = @(\'python.exe\',\'pythonw.exe\',\'litellm.exe\',\'litellm-proxy.exe\',\'uvicorn.exe\',\'uv.exe\');',
+    'if ($p -and $p.Name -and ($names -contains ([string]$p.Name).ToLowerInvariant())) {',
+    '$cl = [string]$p.CommandLine;',
+    '$cfg = [string]$env:PROXY_CONFIG;',
+    'if ($cl -and $cfg -and $cl.IndexOf($cfg, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $cl -match \'(?i)--port\\s+%PORT%(\\s|$)\') { $ok = $true }',
+    '}',
+    '}',
+    '} catch {};',
+    'if ($ok) { exit 0 } else { exit 1 }',
+  ].join(' ');
+  return [
+    `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${script}" >nul 2>&1`,
+    'if errorlevel 1 goto :port_conflict',
   ];
 }
 
@@ -294,6 +393,7 @@ function buildProxyLaunchCmd({ slug, displayName, port }) {
     'set "HEALTH=http://127.0.0.1:%PORT%/health/liveliness"',
     'set "MODELS=http://127.0.0.1:%PORT%/v1/models"',
     'set "LOG=%~dp0proxy.log"',
+    'set "PROXY_CONFIG=%~dp0config.yaml"',
     'set "MASTERKEY="',
     'for /f "usebackq eol=# tokens=1,* delims==" %%a in ("%~dp0env") do if /i "%%a"=="LITELLM_MASTER_KEY" set "MASTERKEY=%%b"',
     'set "LITELLM_CMD="',
@@ -306,8 +406,11 @@ function buildProxyLaunchCmd({ slug, displayName, port }) {
     'rem Start the local LiteLLM proxy if it is not running yet.',
     'curl.exe -s -f -o NUL --max-time 2 "%HEALTH%" >nul 2>&1',
     'if errorlevel 1 goto :start_proxy',
+    'rem Never send the master key to a port that is not owned by this profile proxy.',
+    ...proxyOwnerCheckCmdLines(),
     'curl.exe -s -f -o NUL --max-time 3 -H "Authorization: Bearer %MASTERKEY%" "%MODELS%" >nul 2>&1',
     'if not errorlevel 1 goto :proxy_ok',
+    ':port_conflict',
     'echo [x] Port %PORT% is already used by another proxy or an old profile.',
     'echo     Close the old LiteLLM / TokenRouter proxy window and run this launcher again.',
     'pause',
@@ -316,12 +419,12 @@ function buildProxyLaunchCmd({ slug, displayName, port }) {
     ':start_proxy',
     'if not exist "%LITELLM_CMD%" goto :no_litellm',
     'echo [*] Starting the LiteLLM proxy on 127.0.0.1:%PORT% ...',
-    'start "tokenrouter-litellm" /min cmd /c ""%~dp0proxy.cmd" > "%LOG%" 2>&1"',
+    'start "tokenrouter-litellm" /min /d "%~dp0" cmd /d /c "proxy.cmd > proxy.log 2>&1"',
     'set /a tries=0',
     ':wait_proxy',
     'ping -n 2 127.0.0.1 >nul 2>&1',
     'curl.exe -s -f -o NUL --max-time 2 "%HEALTH%" >nul 2>&1',
-    'if not errorlevel 1 goto :proxy_ok',
+    'if not errorlevel 1 goto :verify_started_owner',
     'findstr /C:"failed to locate pyvenv.cfg" "%LOG%" >nul 2>&1',
     'if not errorlevel 1 goto :litellm_broken',
     'findstr /C:"TypeError: NoneType takes no arguments" "%LOG%" >nul 2>&1',
@@ -332,6 +435,14 @@ function buildProxyLaunchCmd({ slug, displayName, port }) {
     'type "%LOG%"',
     'pause',
     'exit /b 1',
+    '',
+    ':verify_started_owner',
+    'rem The proxy just started: confirm the listener on the port really is this',
+    'rem profile proxy before sending the master key to it.',
+    ...proxyOwnerCheckCmdLines(),
+    'curl.exe -s -f -o NUL --max-time 3 -H "Authorization: Bearer %MASTERKEY%" "%MODELS%" >nul 2>&1',
+    'if errorlevel 1 goto :port_conflict',
+    'goto :proxy_ok',
     '',
     ':litellm_broken',
     'echo [x] LiteLLM is installed incompletely: its Python environment is damaged (pyvenv.cfg is missing).',
@@ -419,6 +530,21 @@ function buildProxyLaunchSh({ slug, displayName, port }) {
     'if [ ! -f "$PROFILE" ]; then echo "Profile not found: $PROFILE" >&2; exit 1; fi',
     `HEALTH="http://127.0.0.1:${proxyPort}/health/liveliness"`,
     `MODELS_URL="http://127.0.0.1:${proxyPort}/v1/models"`,
+    'proxy_is_ours() {',
+    '  local cfg="$DIR/config.yaml"',
+    '  local pid cmd',
+    '  command -v lsof >/dev/null 2>&1 || return 1',
+    `  local pids="$(lsof -nP -iTCP:${proxyPort} -sTCP:LISTEN -t 2>/dev/null || true)"`,
+    '  [ -n "$pids" ] || return 1',
+    '  for pid in $pids; do',
+    '    cmd="$(ps -o args= -p "$pid" 2>/dev/null || true)"',
+    '    case "$cmd" in',
+    '      *--config\\ \\"$cfg\\"*) return 0 ;;',
+    '      *--config\\ "$cfg"*) return 0 ;;',
+    '    esac',
+    '  done',
+    '  return 1',
+    '}',
     'if ! curl -fsS --max-time 2 "$HEALTH" >/dev/null 2>&1; then',
     `  echo "[*] Starting the LiteLLM proxy on 127.0.0.1:${proxyPort} ..."`,
     '  (cd "$DIR" && nohup bash "$DIR/proxy.sh" >> "$DIR/proxy.log" 2>&1 &)',
@@ -428,14 +554,19 @@ function buildProxyLaunchSh({ slug, displayName, port }) {
     '    if [ "$tries" -ge 60 ]; then echo "The proxy did not start in 60 seconds. See proxy.log." >&2; exit 1; fi',
     '    sleep 1',
     '  done',
-    'else',
-    '  MASTER_KEY="$(sed -n \'s/^LITELLM_MASTER_KEY=//p\' "$DIR/env" | head -n 1 | tr -d \'\\r\')"',
-    '  if ! curl -fsS --max-time 3 -H "Authorization: Bearer $MASTER_KEY" "$MODELS_URL" >/dev/null 2>&1; then',
-    `    echo "[x] Port ${proxyPort} is already used by another proxy or an old profile. Close it and run this launcher again." >&2`,
-    '    exit 1',
-    '  fi',
-    '  MASTER_KEY=""',
     'fi',
+    '# A listener answering on the port must be this profile proxy: verify before',
+    '# reading and sending the master key (also after a proxy we just started).',
+    'if ! proxy_is_ours; then',
+    `  echo "[x] Port ${proxyPort} is already used by another process. Close it and run this launcher again." >&2`,
+    '  exit 1',
+    'fi',
+    'MASTER_KEY="$(sed -n \'s/^LITELLM_MASTER_KEY=//p\' "$DIR/env" | head -n 1 | tr -d \'\\r\')"',
+    'if ! curl -fsS --max-time 3 -H "Authorization: Bearer $MASTER_KEY" "$MODELS_URL" >/dev/null 2>&1; then',
+    `  echo "[x] Port ${proxyPort} is already used by another proxy or an old profile. Close it and run this launcher again." >&2`,
+    '  exit 1',
+    'fi',
+    'MASTER_KEY=""',
     'for var in $(compgen -v | grep -E \'^(ANTHROPIC_|CLAUDE_CODE_|MAX_THINKING_TOKENS|TOKENROUTER_API_KEY|LITELLM_MASTER_KEY)\' || true); do unset "$var"; done',
     'exec claude --settings "$PROFILE" "$@"',
     '',
@@ -456,8 +587,8 @@ function buildProxySh(port) {
   ].join('\n');
 }
 
-function buildProfileReadme({ modelId, mode, displayName, bypassPermissions }) {
-  const proxyPort = mode === 'direct' ? null : proxyPortFor(modelId);
+function buildProfileReadme({ modelId, mode, displayName, bypassPermissions, port }) {
+  const proxyPort = mode === 'direct' ? null : normalizePort(port, proxyPortFor(modelId));
   const bypassLines =
     bypassPermissions === true
       ? [
@@ -515,9 +646,18 @@ function createInstallPlan(options) {
   const bypassPermissions = Boolean(options && options.bypassPermissions === true);
   validateInputs({ modelId, apiKey, mode, masterKey });
 
-  const slug = sanitizeSlug(modelId);
+  const slug =
+    typeof options.slug === 'string' && options.slug.length > 0
+      ? options.slug
+      : sanitizeSlug(modelId);
+  if (!SLUG_PATTERN.test(slug)) throw new Error('INVALID_SLUG');
   const displayName = friendlyName(modelId);
-  const port = mode === 'proxy' ? proxyPortFor(modelId) : undefined;
+  const port =
+    mode === 'proxy'
+      ? options && options.port !== undefined
+        ? normalizeExplicitPort(options.port)
+        : proxyPortFor(modelId)
+      : undefined;
   const files = [];
 
   files.push({
@@ -527,13 +667,14 @@ function createInstallPlan(options) {
       apiKey: mode === 'direct' ? apiKey : masterKey,
       mode,
       bypassPermissions,
+      port,
     }),
     description: 'Профиль Claude Code: адрес API, модель и ключ доступа',
     sensitive: true,
   });
   files.push({
     name: 'README.txt',
-    content: buildProfileReadme({ modelId, mode, displayName, bypassPermissions }),
+    content: buildProfileReadme({ modelId, mode, displayName, bypassPermissions, port }),
     description: 'Краткая инструкция по запуску',
     sensitive: false,
   });
@@ -542,7 +683,7 @@ function createInstallPlan(options) {
     files.push({ name: `launch-${slug}.cmd`, content: buildDirectLaunchCmd({ slug, displayName }), description: 'Лаунчер для Windows', sensitive: false });
     files.push({ name: `launch-${slug}.sh`, content: buildDirectLaunchSh({ slug, displayName }), description: 'Лаунчер для Linux и macOS', sensitive: false });
   } else {
-    files.push({ name: 'config.yaml', content: buildProxyConfig(modelId), description: 'Конфигурация моделей для LiteLLM', sensitive: false });
+    files.push({ name: 'config.yaml', content: buildProxyConfig(modelId, port), description: 'Конфигурация моделей для LiteLLM', sensitive: false });
     files.push({ name: 'env', content: buildEnvFile({ apiKey, masterKey }), description: 'Ключи TokenRouter и локального прокси', sensitive: true });
     files.push({ name: 'proxy.cmd', content: buildProxyCmd(port), description: 'Запуск LiteLLM-прокси для Windows', sensitive: false });
     files.push({ name: 'proxy.sh', content: buildProxySh(port), description: 'Запуск LiteLLM-прокси для Linux и macOS', sensitive: false });
@@ -556,30 +697,192 @@ function createInstallPlan(options) {
   return { slug, displayName, modelId, mode, proxyPort: port, files };
 }
 
+const GENERATED_PROFILE_FILES = ['README.txt', 'config.yaml', 'env', 'proxy.cmd', 'proxy.sh', 'cache_optimizer.py'];
+
 function writeInstall(profileDir, plan, options = {}) {
   const root = path.resolve(profileDir);
   const resolvedRoot = path.resolve(options.allowedRoot || profileDir);
   if (!(root === resolvedRoot || root.startsWith(resolvedRoot + path.sep))) {
     throw new Error('INVALID_DESTINATION');
   }
-  fs.mkdirSync(root, { recursive: true });
-  const written = [];
-  for (const file of plan.files) {
-    if (!/^[A-Za-z0-9._-]+$/.test(file.name) || file.name.includes('..')) {
+  const files = Array.isArray(plan && plan.files) ? plan.files : [];
+  const names = new Set();
+  for (const file of files) {
+    if (
+      !file ||
+      typeof file.name !== 'string' ||
+      !/^[A-Za-z0-9._-]+$/.test(file.name) ||
+      file.name.includes('..') ||
+      names.has(file.name)
+    ) {
       throw new Error('INVALID_FILE_NAME');
     }
-    const target = path.join(root, file.name);
-    fs.writeFileSync(target, file.content, { encoding: 'utf8' });
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(target, file.sensitive ? 0o600 : /\.(sh|cmd)$/.test(file.name) ? 0o700 : 0o644);
-      } catch {
-        /* chmod is best-effort */
+    names.add(file.name);
+  }
+  // Never write into a folder that already holds something else: only a fresh
+  // folder, or an existing verified profile for the same model (reinstall /
+  // same-folder rebuild), may be written to.
+  const rootExisted = fs.existsSync(root);
+  if (rootExisted) {
+    let stat;
+    try {
+      stat = fs.lstatSync(root);
+    } catch {
+      throw new Error('ALREADY_EXISTS');
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('INVALID_DESTINATION');
+    let existing = [];
+    try {
+      existing = fs.readdirSync(root);
+    } catch {
+      existing = [];
+    }
+    const expectedModelId = typeof plan.modelId === 'string' ? plan.modelId : '';
+    if (existing.length > 0 && !isVerifiedProfileDir(root, { expectedModelId })) {
+      throw new Error('ALREADY_EXISTS');
+    }
+  }
+
+  const parent = path.dirname(root);
+  fs.mkdirSync(parent, { recursive: true });
+  const tag = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const stageDir = path.join(parent, `.tr-stage-${tag}`);
+  const backupDir = path.join(parent, `.tr-backup-${tag}`);
+  const placed = [];
+  const backupMoved = [];
+  let rootCreatedNow = false;
+  let backupCreated = false;
+  const cleanup = (dir) => {
+    try {
+      // Retries cover transient Windows locks (antivirus / indexer) so the
+      // temporary folders holding profile keys are actually removed.
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const moveToBackup = (name) => {
+    if (!backupCreated) {
+      fs.mkdirSync(backupDir, { recursive: false });
+      backupCreated = true;
+    }
+    const from = path.join(root, name);
+    const to = path.join(backupDir, name);
+    fs.renameSync(from, to);
+    backupMoved.push({ from, to });
+  };
+
+  try {
+    // 1. Stage every file next to the profile folder on the same volume.
+    fs.mkdirSync(stageDir, { recursive: false });
+    for (const file of files) {
+      const staged = path.join(stageDir, file.name);
+      fs.writeFileSync(staged, file.content, { encoding: 'utf8' });
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(staged, fileMode(file));
+        } catch {
+          /* chmod is best-effort */
+        }
       }
     }
-    written.push(target);
+
+    // 2. Move stale generated files (old mode / old slug) aside and set up rollback.
+    if (!rootExisted) {
+      fs.mkdirSync(root, { recursive: false });
+      rootCreatedNow = true;
+    } else {
+      const stale = new Set(GENERATED_PROFILE_FILES);
+      for (const name of fs.readdirSync(root)) {
+        if (/^settings\.[A-Za-z0-9._-]+\.json$/.test(name) || /^launch-[A-Za-z0-9._-]+\.(cmd|sh)$/.test(name)) {
+          stale.add(name);
+        }
+      }
+      for (const name of stale) {
+        if (names.has(name)) continue;
+        const target = path.join(root, name);
+        let st;
+        try {
+          st = fs.lstatSync(target);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        moveToBackup(name);
+      }
+    }
+
+    // 3. Swap files in. Any existing target is moved to the backup folder first
+    //    so the previous profile can be restored if a later step fails.
+    for (const file of files) {
+      const target = path.join(root, file.name);
+      let st = null;
+      try {
+        st = fs.lstatSync(target);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (st) {
+        if (st.isSymbolicLink() || !st.isFile()) throw new Error('INVALID_DESTINATION');
+        moveToBackup(file.name);
+      }
+      fs.renameSync(path.join(stageDir, file.name), target);
+      placed.push(target);
+    }
+
+    // Both temp folders can contain sensitive files (the new profile in the
+    // stage folder, the previous profile in the backup folder). Never drop the
+    // result of their removal silently: report leftovers so the UI can warn.
+    const warnings = [];
+    for (const [dir, exists] of [
+      [stageDir, true],
+      [backupDir, backupCreated],
+    ]) {
+      if (!exists) continue;
+      if (!cleanup(dir) && fs.existsSync(dir)) {
+        warnings.push({ code: 'TEMP_CLEANUP_FAILED', path: dir });
+      }
+    }
+    return { dir: root, files: files.map((file) => path.join(root, file.name)), warnings };
+  } catch (err) {
+    for (const target of placed.reverse()) {
+      try {
+        fs.rmSync(target, { force: true });
+      } catch {
+        /* rollback continues */
+      }
+    }
+    if (rootCreatedNow) {
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch {
+        /* rollback continues */
+      }
+    }
+    for (const item of backupMoved.reverse()) {
+      try {
+        fs.mkdirSync(path.dirname(item.from), { recursive: true });
+        fs.renameSync(item.to, item.from);
+      } catch {
+        /* rollback continues */
+      }
+    }
+    cleanup(stageDir);
+    cleanup(backupDir);
+    throw err;
   }
-  return { dir: root, files: written };
+}
+
+/**
+ * Planned permissions for a generated profile file on POSIX systems:
+ * files holding the API/master key are owner-only, launchers are executable,
+ * everything else is readable. Windows ignores these bits (ACL-based).
+ */
+function fileMode(file) {
+  if (!file) return 0o644;
+  if (file.sensitive) return 0o600;
+  return /\.(sh|cmd)$/.test(file.name) ? 0o700 : 0o644;
 }
 
 function buildLaunchCommand(profileDir, slug, mode, platform = process.platform) {
@@ -595,6 +898,8 @@ module.exports = {
   deriveMasterKey,
   friendlyName,
   sanitizeSlug,
+  slugWithHash,
+  resolveProfileSlug,
   buildSettings,
   buildEnvFile,
   buildProxyConfig,
@@ -605,6 +910,7 @@ module.exports = {
   buildProfileReadme,
   createInstallPlan,
   writeInstall,
+  fileMode,
   buildLaunchCommand,
   validateInputs,
 };

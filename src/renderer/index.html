@@ -585,6 +585,7 @@
         <select id="rebuild-model" class="select-input" aria-describedby="rebuild-catalog-hint rebuild-error"></select>
         <p class="hint" id="rebuild-catalog-hint">Загружаю каталог моделей…</p>
         <p class="field-error" id="rebuild-error" role="alert" hidden></p>
+        <button type="button" class="btn btn-ghost btn-sm" id="rebuild-retry" hidden>Повторить загрузку каталога</button>
       </div>
       <fieldset class="mode-group">
         <legend class="group-label">Режим подключения</legend>
@@ -611,7 +612,7 @@
           </label>
         </div>
       </fieldset>
-      <p class="confirm-note">Файлы профиля будут пересозданы. API-ключ, режим bypassPermissions и остальные настройки сохранятся. Если новая модель получит другую папку (слаг), старая папка профиля будет удалена, а ярлык пересоздан.</p>
+      <p class="confirm-note">Файлы профиля будут пересозданы. API-ключ, режим bypassPermissions и остальные настройки сохранятся. Если новая модель получит другую папку (слаг), старая папка профиля будет удалена, а существующий ярлык на рабочем столе пересоздан (если ярлыка не было, он не создаётся).</p>
       <div class="notice notice-error" id="rebuild-danger" role="alert" hidden>
         <p id="rebuild-danger-text"></p>
       </div>

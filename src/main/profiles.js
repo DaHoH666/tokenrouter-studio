@@ -16,9 +16,15 @@ const {
   sanitizeSlug,
   proxyPortFor,
   buildLaunchCommand,
+  PROXY_PORT_MIN,
+  PROXY_PORT_MAX,
 } = require('./installer');
-const { parseEnvText } = require('./proxy');
+const { isVerifiedProfileDir } = require('./uninstaller');
+const { parseEnvText, verifyProfileProxyOwner } = require('./proxy');
 const { maskSecrets } = require('./about');
+
+const MAX_TEST_RESPONSE_BYTES = 200000;
+const MAX_CACHE_SUMMARY_BYTES = 256 * 1024;
 
 const MASTER_KEY_PATTERN = /^sk-[a-f0-9]{24,128}$/;
 const SETTINGS_FILE_RE = /^settings\.([a-z0-9-]{1,48})\.json$/;
@@ -46,10 +52,30 @@ function parseBaseUrl(baseUrl) {
   return { mode: '', port: 0 };
 }
 
-function resolveProfileDir(profileDir) {
+function resolveProfileDir(profileDir, options = {}) {
   if (typeof profileDir !== 'string' || !profileDir.trim()) return '';
-  const resolved = path.resolve(profileDir);
+  const raw = profileDir.trim();
+  if (/^[\\/]{2}/.test(raw)) return ''; // UNC / device paths are never profile folders
+  const resolved = path.resolve(raw);
   if (!PROFILE_DIR_NAME_RE.test(path.basename(resolved))) return '';
+  const lstatSync = options.lstatSync || fs.lstatSync;
+  // Reject symlinks/junctions in any existing path component so that a
+  // registry entry or IPC argument cannot redirect writes outside the folder.
+  const root = path.parse(resolved).root;
+  let current = root;
+  for (const part of resolved.slice(root.length).split(path.sep)) {
+    if (!part) continue;
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      break; // remaining components do not exist yet
+    }
+    if (!stat) break;
+    if (stat.isSymbolicLink()) return '';
+    if (current === resolved && typeof stat.isDirectory === 'function' && !stat.isDirectory()) return '';
+  }
   return resolved;
 }
 
@@ -169,12 +195,9 @@ function buildProfileView(entry, options = {}) {
   if (mode === 'proxy') {
     port = disk.port || parsePort(entry && entry.port) || (modelId ? proxyPortFor(modelId) : 0);
   }
-  const launchPath =
-    entry && typeof entry.launchPath === 'string' && entry.launchPath
-      ? path.resolve(entry.launchPath)
-      : dir && slug
-        ? buildLaunchCommand(dir, slug, mode || 'direct')
-        : '';
+  // The launcher path is always derived from the profile folder and its slug;
+  // a recorded `launchPath` from the registry is never trusted for execution.
+  const launchPath = dir && slug ? path.resolve(buildLaunchCommand(dir, slug, mode || 'direct')) : '';
   const shortcutPath = entry && typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '';
   const dirExists = safeExists(dir);
   return {
@@ -233,6 +256,10 @@ function applyApiKeyUpdate(options = {}) {
   if (!isValidModelId(modelId)) throw new Error('INVALID_MODEL');
   if (mode !== 'direct' && mode !== 'proxy') throw new Error('INVALID_MODE');
   const masterKey = mode === 'proxy' ? deriveMasterKey(apiKey, modelId) : undefined;
+  const explicitPort =
+    mode === 'proxy' && Number.isInteger(meta.port) && meta.port >= PROXY_PORT_MIN && meta.port <= PROXY_PORT_MAX
+      ? meta.port
+      : undefined;
   const plan = createInstallPlan({
     modelId,
     apiKey,
@@ -240,16 +267,18 @@ function applyApiKeyUpdate(options = {}) {
     masterKey,
     bypassPermissions: meta.bypassPermissions === true,
     cacheOptimizerSource: mode === 'proxy' ? cacheOptimizerSource : undefined,
+    port: explicitPort,
   });
   if (meta.slug && meta.slug !== plan.slug) throw new Error('INVALID_PROFILE');
-  const profileExists = (() => {
-    try {
-      return fs.statSync(dir).isDirectory();
-    } catch {
-      return false;
-    }
-  })();
-  if (!profileExists) throw new Error('NOT_FOUND');
+  let profileStat;
+  try {
+    profileStat = fs.lstatSync(dir);
+  } catch {
+    profileStat = null;
+  }
+  if (!profileStat) throw new Error('NOT_FOUND');
+  if (profileStat.isSymbolicLink() || !profileStat.isDirectory()) throw new Error('INVALID_PROFILE');
+  if (!isVerifiedProfileDir(dir, { expectedModelId: modelId })) throw new Error('UNVERIFIED_PROFILE');
 
   let oldMasterKey = '';
   if (mode === 'proxy') {
@@ -261,45 +290,171 @@ function applyApiKeyUpdate(options = {}) {
     }
   }
 
-  const wanted = ['settings file', mode === 'proxy' ? 'env' : ''].filter(Boolean);
-  const written = [];
+  const writes = [];
   for (const file of plan.files) {
     const isSettings = file.name === `settings.${plan.slug}.json`;
     const isEnv = file.name === 'env';
     if (!isSettings && !isEnv) continue;
     if (isEnv && mode !== 'proxy') continue;
-    const target = path.join(dir, file.name);
-    atomicWrite(target, file.content);
-    written.push(file.name);
+    writes.push({ name: file.name, target: path.join(dir, file.name), content: file.content });
   }
-  if (wanted.length !== written.length) throw new Error('WRITE_FAILED');
+  if (writes.length !== (mode === 'proxy' ? 2 : 1)) throw new Error('WRITE_FAILED');
+
+  // Snapshot the files we are about to replace so a failed second write
+  // (settings written, env failed) restores the previous working profile.
+  const snapshots = new Map();
+  for (const item of writes) {
+    try {
+      snapshots.set(item.target, { exists: true, content: fs.readFileSync(item.target) });
+    } catch {
+      snapshots.set(item.target, { exists: false, content: null });
+    }
+  }
+  const written = [];
+  try {
+    for (const item of writes) {
+      atomicWrite(item.target, item.content);
+      written.push(item);
+    }
+  } catch (error) {
+    for (const item of written.reverse()) {
+      const snapshot = snapshots.get(item.target);
+      try {
+        if (snapshot && snapshot.exists) atomicWrite(item.target, snapshot.content);
+        else fs.rmSync(item.target, { force: true });
+      } catch {
+        /* rollback continues */
+      }
+    }
+    throw error;
+  }
   return {
     slug: plan.slug,
     displayName: plan.displayName,
     mode,
     port: plan.proxyPort || 0,
     masterKeyChanged: mode === 'proxy' ? oldMasterKey !== masterKey : false,
-    files: written,
+    files: written.map((item) => item.name),
   };
 }
 
-function shortcutFileName(modelId, slug) {
+function shortcutFileName(modelId, slug, options = {}) {
   const safeName = friendlyName(modelId).replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || slug;
+  // Two different models can produce the same friendly name (for example when
+  // only the vendor prefix differs); the alternate name adds the unique slug.
+  if (options && options.alternate) {
+    const safeSlug = typeof slug === 'string' ? slug.replace(/[^a-z0-9-]/gi, '').slice(0, 48) || 'profile' : 'profile';
+    return `Claude - ${safeName} (${safeSlug}).lnk`;
+  }
   return `Claude - ${safeName}.lnk`;
 }
 
 function buildShortcutPayload({ launchPath, dir, modelId, comSpec, execPath }) {
-  if (typeof launchPath !== 'string' || !launchPath || launchPath.includes('"')) return null;
-  if (typeof dir !== 'string' || !dir) return null;
+  if (typeof launchPath !== 'string' || !launchPath || /^[\\/]{2}/.test(launchPath) || /["%\r\n]/.test(launchPath)) return null;
+  if (typeof dir !== 'string' || !dir || /^[\\/]{2}/.test(dir) || /["\r\n]/.test(dir)) return null;
   if (!isValidModelId(modelId)) return null;
+  const resolvedDir = path.resolve(dir);
+  const slug = path.basename(resolvedDir);
+  if (!PROFILE_DIR_NAME_RE.test(slug)) return null;
+  const resolvedLaunch = path.resolve(launchPath);
+  const dirName = path.dirname(resolvedLaunch);
+  const sameDir = process.platform === 'win32' ? dirName.toLowerCase() === resolvedDir.toLowerCase() : dirName === resolvedDir;
+  if (!sameDir) return null;
+  const base = path.basename(resolvedLaunch);
+  const expected = path.basename(buildLaunchCommand(resolvedDir, slug, 'direct'));
+  const validName = process.platform === 'win32' ? base.toLowerCase() === expected.toLowerCase() : base === expected;
+  if (!validName) return null;
   return {
     target: comSpec || 'cmd.exe',
-    args: `/c "${path.resolve(launchPath)}"`,
-    cwd: path.resolve(dir),
+    args: `/c "${resolvedLaunch}"`,
+    cwd: resolvedDir,
     description: `Claude Code — ${modelId} (TokenRouter Studio)`,
     icon: execPath || '',
     iconIndex: 0,
   };
+}
+
+function truncateUtf8(text, maxBytes) {
+  if (typeof text !== 'string' || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  return Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8');
+}
+
+/**
+ * Reads a fetch response body with a hard byte cap and abort support so a
+ * misbehaving (or hostile) listener cannot stream unbounded data or hang the
+ * request past its timeout. Works with real ReadableStream bodies and with the
+ * minimal `{ ok, status, text() }` stubs used by tests.
+ */
+async function readResponseText(response, signal, maxBytes) {
+  const abortError = () => {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    return error;
+  };
+  if (signal && signal.aborted) throw abortError();
+  let onAbort = null;
+  let abortPromise = null;
+  if (signal) {
+    abortPromise = new Promise((_, reject) => {
+      onAbort = () => reject(abortError());
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    abortPromise.catch(() => {});
+  }
+  const raceAbort = (promise) => (abortPromise ? Promise.race([promise, abortPromise]) : promise);
+  try {
+    if (response && response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let total = 0;
+      let out = '';
+      const cancelReader = () => {
+        try {
+          Promise.resolve(reader.cancel()).catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      };
+      if (onAbort) {
+        signal.addEventListener('abort', cancelReader, { once: true });
+      }
+      try {
+        while (true) {
+          const { done, value } = await raceAbort(reader.read());
+          if (done) break;
+          if (signal && signal.aborted) throw abortError();
+          const chunk = value instanceof Uint8Array ? value : Buffer.from(value || []);
+          if (total + chunk.length > maxBytes) {
+            out += decoder.decode(chunk.subarray(0, Math.max(0, maxBytes - total)), { stream: false });
+            cancelReader();
+            total = maxBytes;
+            break;
+          }
+          total += chunk.length;
+          out += decoder.decode(chunk, { stream: true });
+        }
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', cancelReader);
+        try {
+          reader.releaseLock();
+        } catch {
+          /* ignore */
+        }
+      }
+      out += decoder.decode();
+      return truncateUtf8(out, maxBytes);
+    }
+    let raw = '';
+    if (response && typeof response.text === 'function') {
+      const pending = Promise.resolve().then(() => response.text());
+      pending.catch(() => {});
+      raw = String(await raceAbort(pending));
+    }
+    return truncateUtf8(raw, maxBytes);
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 function extractMessageText(payload) {
@@ -340,6 +495,8 @@ async function testModelRequest(options = {}) {
     apiKey,
     masterKey,
     port,
+    profileDir = '',
+    verifyOwner = null,
     prompt = 'ping',
     maxTokens = 16,
     fetchImpl = globalThis.fetch,
@@ -358,6 +515,20 @@ async function testModelRequest(options = {}) {
     if (!parsePort(port)) return { ok: false, error: { code: 'INVALID_PORT' } };
     url = `http://127.0.0.1:${port}/v1/messages`;
     key = masterKey;
+    // Мастер-ключ нельзя отправлять первому попавшемуся локальному слушателю:
+    // убеждаемся, что порт принадлежит процессу этого профиля.
+    const checkOwner = typeof verifyOwner === 'function' ? verifyOwner : profileDir ? verifyProfileProxyOwner : null;
+    if (checkOwner) {
+      let verdict = 'UNKNOWN';
+      try {
+        verdict = String(await checkOwner(port, profileDir)).toUpperCase();
+      } catch {
+        verdict = 'UNKNOWN';
+      }
+      if (verdict !== 'OK') {
+        return { ok: false, error: { code: verdict === 'NONE' ? 'NETWORK' : 'PORT_IN_USE' } };
+      }
+    }
   } else {
     return { ok: false, error: { code: 'INVALID_MODE' } };
   }
@@ -391,16 +562,17 @@ async function testModelRequest(options = {}) {
       }
       return { ok: false, error: { code: 'NETWORK' }, latencyMs };
     }
-    const latencyMs = Date.now() - started;
     let raw = '';
-    if (typeof response.text === 'function') {
-      try {
-        raw = String(await response.text());
-      } catch {
-        raw = '';
+    try {
+      raw = await readResponseText(response, controller.signal, MAX_TEST_RESPONSE_BYTES);
+    } catch (error) {
+      const aborted = controller.signal.aborted || (error && error.name === 'AbortError');
+      if (aborted) {
+        return { ok: false, error: { code: 'TIMEOUT' }, latencyMs: Date.now() - started };
       }
+      raw = '';
     }
-    if (raw.length > 200000) raw = raw.slice(0, 200000);
+    const latencyMs = Date.now() - started;
     if (!response.ok) {
       const status = response.status;
       let code = 'API_ERROR';
@@ -438,19 +610,47 @@ async function testModelRequest(options = {}) {
 /**
  * Статистика кэша DeepSeek из summary.json (только чтение, без ключей).
  */
+function parseCacheUpdated(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d{9,13}$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      return Number.isFinite(numeric) ? numeric : null;
+    }
+    const normalized = trimmed.includes('T') || !trimmed.includes(' ') ? trimmed : trimmed.replace(' ', 'T');
+    const parsed = Date.parse(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function readCacheSummary(options = {}) {
-  const { stateDir, env = process.env, homeDir = os.homedir(), readFileSync = fs.readFileSync } = options;
+  const { stateDir, env = process.env, homeDir = os.homedir(), readFileSync = fs.readFileSync, statSync = fs.statSync } = options;
   const dir =
     typeof stateDir === 'string' && stateDir
       ? stateDir
       : env.LITELLM_CACHE_STATE_DIR || path.join(homeDir, CACHE_STATE_REL);
-  let data;
+  const file = path.join(path.resolve(dir), 'summary.json');
+  let raw;
   try {
-    data = JSON.parse(String(readFileSync(path.join(path.resolve(dir), 'summary.json'), 'utf8')));
+    if (readFileSync === fs.readFileSync) {
+      const stat = statSync(file);
+      if (!stat || typeof stat.size !== 'number' || stat.size > MAX_CACHE_SUMMARY_BYTES) return { available: false };
+    }
+    raw = String(readFileSync(file, 'utf8'));
   } catch {
     return { available: false };
   }
-  if (!data || typeof data !== 'object') return { available: false };
+  if (Buffer.byteLength(raw, 'utf8') > MAX_CACHE_SUMMARY_BYTES) return { available: false };
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { available: false };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { available: false };
   const toCount = (value) => (Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
   const calls = toCount(data.calls);
   const hit = toCount(data.hit);
@@ -464,7 +664,7 @@ function readCacheSummary(options = {}) {
     hit,
     miss,
     hitRate,
-    updated: typeof data.updated === 'number' && Number.isFinite(data.updated) ? data.updated : null,
+    updated: parseCacheUpdated(data.updated),
   };
 }
 

@@ -65,14 +65,14 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <div class="hero-badges" data-reveal>
-            <span class="tag tag-ver">v1.2.0</span>
+            <span class="tag tag-ver">v1.2.1</span>
             <span class="tag">Windows 10/11 x64</span>
             <span class="tag">MIT</span>
           </div>
           <h1 data-reveal style="--d:60ms">Один ключ.<br><span class="grad-text">Любая модель</span><br>в Claude&nbsp;Code.</h1>
           <p class="lead" data-reveal style="--d:120ms">TokenRouter Studio проверяет API-ключ, показывает каталог моделей TokenRouter и собирает готовый профиль Claude&nbsp;Code: лаунчеры, локальный LiteLLM-прокси и автоустановку компонентов.</p>
           <div class="cta-row" data-reveal style="--d:180ms">
-            <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe" download>
+            <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.1/TokenRouter-Studio-1.2.1-win-x64.exe" download>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
               <span>Скачать для Windows</span>
               <span class="btn-meta">106 МБ</span>
@@ -177,9 +177,9 @@
       <div class="wrap">
         <dl class="stats" data-reveal>
           <div><dt>3 шага</dt><dd>от ключа до готового профиля</dd></div>
-          <div><dt>4100–4899</dt><dd>постоянный локальный порт у каждого профиля</dd></div>
+          <div><dt>4100–4899</dt><dd>локальный порт профиля (при конфликте — следующий свободный)</dd></div>
           <div><dt>9 файлов</dt><dd>в папке профиля в режиме LiteLLM-прокси</dd></div>
-          <div><dt>157 тестов</dt><dd>node --test в CI на Windows, Node 22 и 24</dd></div>
+          <div><dt>210 тестов</dt><dd>node --test в CI на Windows, Node 22 и 24</dd></div>
         </dl>
       </div>
     </section>
@@ -423,8 +423,8 @@
         </div>
         <ul class="sec-list" data-reveal>
           <li>
-            <h3>Ключ — только в заголовке Authorization</h3>
-            <p>Уходит только на <code>https://api.tokenrouter.com</code>. Не пишется в логи, не попадает в тексты ошибок и не копируется из старых профилей.</p>
+            <h3>Ключ — только в заголовках Authorization и x-api-key</h3>
+            <p>Уходит только на <code>https://api.tokenrouter.com</code> (<code>Authorization: Bearer</code> для ключа и каталога, <code>x-api-key</code> для прямого теста модели); локальному прокси мастер-ключ отправляется лишь после проверки, что порт слушает процесс этого профиля. Не пишется в логи, не попадает в тексты ошибок и не копируется из старых профилей.</p>
           </li>
           <li>
             <h3>Запросы под лимитом</h3>
@@ -440,7 +440,7 @@
           </li>
           <li>
             <h3>Осторожное удаление</h3>
-            <p>Нужно явное подтверждение. Опасные пути — корень диска, домашняя папка, <code>~/.claude</code> — в план не попадают; вспомогательный <code>.ps1</code> создаётся эксклюзивно с правами <code>0600</code>.</p>
+            <p>Нужно явное подтверждение и актуальный план. Корень диска, домашняя папка и устройство-пути в план не попадают; <code>~/.claude</code> и пути Claude Code/LiteLLM в <code>~/.local</code> удаляются только при подтверждённом происхождении (приложение установило их само), а <code>~/.local</code> — только если папка опустела. Вспомогательный <code>.ps1</code> создаётся эксклюзивно с правами <code>0600</code>.</p>
           </li>
           <li>
             <h3>Ссылки — только в системный браузер</h3>
@@ -459,7 +459,7 @@
         <div class="download-panel" data-reveal>
           <div class="dl-main">
             <img class="dl-logo" src="assets/logo-512.png" width="88" height="88" alt="">
-            <h2>TokenRouter Studio 1.2.0</h2>
+            <h2>TokenRouter Studio 1.2.1</h2>
             <div class="dl-tags">
               <span class="tag">Windows 10/11 x64</span>
               <span class="tag">portable EXE</span>
@@ -468,9 +468,9 @@
             </div>
             <p>Один файл: распаковывается во временную папку при запуске. Установка не требуется.</p>
             <div class="cta-row">
-              <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.0/TokenRouter-Studio-1.2.0-win-x64.exe" download>
+              <a class="btn btn-primary btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.1/TokenRouter-Studio-1.2.1-win-x64.exe" download>
                 <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
-                <span>Скачать TokenRouter-Studio-1.2.0-win-x64.exe</span>
+                <span>Скачать TokenRouter-Studio-1.2.1-win-x64.exe</span>
               </a>
               <a class="btn btn-ghost btn-lg" href="https://github.com/DaHoH666/tokenrouter-studio/releases" rel="noopener">Релизы на GitHub</a>
             </div>
@@ -478,11 +478,11 @@
           <div class="dl-side">
             <div class="sha-head">
               <span>SHA-256</span>
-              <button type="button" class="copy-btn" id="copy-sha" data-copy="C6048B7D34B9CFE9005278F6ED5FAF1F9E08821CF126BA34A723E4543C30F383">Скопировать</button>
+              <button type="button" class="copy-btn" id="copy-sha" data-copy="A500FE9B6A77F359A9EA408B372938D12C3C653365C9CE24795DA1E80433D477">Скопировать</button>
             </div>
-            <code class="sha-code">C6048B7D34B9CFE9005278F6ED5FAF1F9E08821CF126BA34A723E4543C30F383</code>
+            <code class="sha-code">A500FE9B6A77F359A9EA408B372938D12C3C653365C9CE24795DA1E80433D477</code>
             <p class="sha-hint">Сверьте хеш после скачивания:</p>
-            <pre class="sha-cmd"><code>Get-FileHash .\TokenRouter-Studio-1.2.0-win-x64.exe -Algorithm SHA256</code></pre>
+            <pre class="sha-cmd"><code>Get-FileHash .\TokenRouter-Studio-1.2.1-win-x64.exe -Algorithm SHA256</code></pre>
             <p class="dl-warn">Сборка не подписана сертификатом кода, поэтому SmartScreen может предупредить о неизвестном издателе. Сначала сверьте SHA-256.</p>
           </div>
         </div>

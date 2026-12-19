@@ -102,6 +102,48 @@ test('normalizeModels rejects malformed payloads', () => {
   assert.deepEqual(normalizeModels([]), []);
 });
 
+test('normalizeModels treats :free suffix as free and still rejects embedded free words', () => {
+  const models = normalizeModels({
+    data: [
+      { id: 'meta-llama/llama-3.1-8b:free' },
+      { id: 'meta-llama/llama-3.1-8b-free' },
+      { id: 'free/model' },
+      { id: 'vendor/freedom-7b' },
+      { id: 'vendor/freeway' },
+      { id: 'openai/gpt-4o-mini' },
+    ],
+  });
+  const byId = new Map(models.map((m) => [m.id, m]));
+  assert.equal(byId.get('meta-llama/llama-3.1-8b:free').isFree, true);
+  assert.equal(byId.get('meta-llama/llama-3.1-8b-free').isFree, true);
+  assert.equal(byId.get('free/model').isFree, true);
+  assert.equal(byId.get('vendor/freedom-7b').isFree, false);
+  assert.equal(byId.get('vendor/freeway').isFree, false);
+  assert.equal(byId.get('openai/gpt-4o-mini').isFree, false);
+});
+
+test('normalizeModels enforces structural limits on dense payloads', () => {
+  const data = [];
+  for (let i = 0; i < 6000; i++) data.push({ id: `vendor/model-${i}` });
+  data.push({ id: 'vendor/huge', tags: Array.from({ length: 500 }, (_, i) => `tag${i}`), supported_endpoint_types: Array.from({ length: 200 }, (_, i) => `ep${i}`), owned_by: 'o'.repeat(5000) });
+  data.push({ id: 'vendor/long-tags', tags: Array.from({ length: 40 }, () => 'x'.repeat(500)) });
+  const models = normalizeModels({ data });
+  assert.ok(models.length <= 2000, `expected capped list, got ${models.length}`);
+  assert.equal(models.some((m) => m.id === 'vendor/huge'), false);
+  const longTags = normalizeModels({ data: [{ id: 'v/m', tags: Array.from({ length: 40 }, () => 'x'.repeat(500)) }] })[0];
+  assert.equal(longTags.tags.length, 32);
+  assert.ok(longTags.tags.every((tag) => tag.length <= 64));
+  const huge = normalizeModels({ data: [data[6000]] })[0];
+  assert.equal(huge.tags.length, 32);
+  assert.equal(huge.endpoints.length, 16);
+  assert.ok(huge.endpoints.every((e) => e.length <= 64));
+  assert.equal(huge.ownedBy.length, 128);
+  const noTags = normalizeModels({ data: [{ id: 'v/m', tags: 'a,b;c|d', supported_endpoint_types: ['anthropic', 42, '', 'x'.repeat(200)] }] })[0];
+  assert.deepEqual(noTags.tags, ['a', 'b', 'c', 'd']);
+  assert.equal(noTags.endpoints.length, 2);
+  assert.equal(noTags.endpoints[1].length, 64);
+});
+
 test('listModels calls /v1/models with bearer key and no Origin header', async () => {
   const { client, calls } = clientWith(() =>
     jsonResponse(200, { data: [{ id: 'deepseek/deepseek-v4.1-flash-1214-free' }] }),

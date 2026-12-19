@@ -90,6 +90,60 @@ test('main process keeps the renderer sandboxed', () => {
   assert.match(mainJs, /mainFrame/);
 });
 
+test('main process confirms destructive actions and restricts launch, shortcut and open targets', () => {
+  const handlerBody = (channel) => {
+    const start = mainJs.indexOf(`handle('${channel}'`);
+    assert.ok(start > 0, `missing handler ${channel}`);
+    const next = mainJs.indexOf("\n  handle('", start + 1);
+    return mainJs.slice(start, next > 0 ? next : undefined);
+  };
+
+  // Destructive handlers ask for confirmation in the main process, not only in the renderer.
+  assert.match(mainJs, /dialog\.showMessageBox\(mainWindow,/);
+  for (const channel of ['profiles:delete', 'profiles:rebuild', 'app:uninstall']) {
+    assert.match(handlerBody(channel), /await confirmDestructive\(/, `${channel} must ask for main-process confirmation`);
+  }
+
+  // Recreating a shortcut authorizes the launcher path first and never records the raw view path.
+  const recreateBody = handlerBody('profiles:recreateShortcut');
+  assert.match(recreateBody, /authorizeLaunch\(view\.launchPath\)/);
+  assert.doesNotMatch(recreateBody, /launchPath:\s*view\.launchPath/);
+
+  // shell:openPath only opens existing folders inside allowed locations.
+  assert.match(handlerBody('shell:openPath'), /resolveAllowedDir\(target\)/);
+  const resolveStart = mainJs.indexOf('function resolveAllowedDir(');
+  const resolveEnd = mainJs.indexOf('async function confirmDestructive(', resolveStart);
+  assert.ok(resolveStart > 0 && resolveEnd > resolveStart, 'resolveAllowedDir must be defined');
+  const resolveBody = mainJs.slice(resolveStart, resolveEnd);
+  assert.match(resolveBody, /stat\.isDirectory\(\)/);
+  assert.match(resolveBody, /realpathSync\.native/);
+
+  // Handlers that read, run or rewrite profile files require a verified profile folder.
+  for (const channel of [
+    'profiles:launch',
+    'profiles:proxyStart',
+    'profiles:proxyRestart',
+    'profiles:updateKey',
+    'profiles:catalog',
+    'profiles:rebuild',
+    'profiles:testModel',
+  ]) {
+    assert.match(handlerBody(channel), /requireVerifiedProfile\(ctx\)/, `${channel} must verify the profile folder`);
+  }
+  for (const channel of ['profiles:proxyStatus', 'profiles:proxyStop']) {
+    assert.match(handlerBody(channel), /UNVERIFIED_PROFILE/, `${channel} must reject unverified folders`);
+  }
+
+  // Registry launchers are derived and must be regular files inside the profile folder.
+  assert.match(mainJs, /function registryLaunchPath\(entry\)/);
+  assert.match(mainJs, /isVerifiedProfileDir\(dir\)/);
+  assert.match(mainJs, /isRegularFileInside\(dir, resolved\)/);
+
+  // The renderer knows the new error codes.
+  assert.match(appJs, /case 'UNVERIFIED_PROFILE':/);
+  assert.match(appJs, /case 'CANCELLED':/);
+});
+
 test('renderer scripts avoid HTML sinks and dynamic code execution', () => {
   for (const [name, source] of [
     ['app.js', appJs],
@@ -191,4 +245,76 @@ test('renderer passes profile directory through dialog handlers, not dataset', (
   // No API key or master key is ever written into DOM attributes.
   assert.doesNotMatch(appJs, /dataset\.(?:apiKey|masterKey|key)\b/);
   assert.doesNotMatch(appJs, /setAttribute\(['"](?:data-key|data-secret|value)['"]/);
+});
+
+test('proxy status probes use their own sequence and cannot cancel a profile list refresh', () => {
+  const probeStart = appJs.indexOf('async function refreshProxyStatus(');
+  const probeEnd = appJs.indexOf('function refreshProxyStatuses(', probeStart);
+  assert.ok(probeStart > 0 && probeEnd > probeStart, 'refreshProxyStatus must be defined');
+  const probeBody = appJs.slice(probeStart, probeEnd);
+  assert.match(probeBody, /\+\+state\.proxyProbeSeq/);
+  assert.equal(probeBody.includes('state.profileLoadSeq'), false, 'probe must not advance profileLoadSeq');
+  const loadStart = appJs.indexOf('async function loadProfiles(');
+  const loadEnd = appJs.indexOf('async function refreshProxyStatus(', loadStart);
+  assert.ok(loadStart > 0 && loadEnd > loadStart, 'loadProfiles must be defined');
+  const loadBody = appJs.slice(loadStart, loadEnd);
+  assert.match(loadBody, /const seq = \+\+state\.profileLoadSeq;/);
+  assert.match(loadBody, /if \(seq !== state\.profileLoadSeq\) return;/);
+});
+
+function topLevelBlock(source, startMarker) {
+  const start = source.indexOf(startMarker);
+  assert.ok(start >= 0, `${startMarker} must be defined`);
+  let end = source.length;
+  for (const marker of ['\nfunction ', '\nasync function ']) {
+    const idx = source.indexOf(marker, start + startMarker.length);
+    if (idx > start && idx < end) end = idx;
+  }
+  return source.slice(start, end);
+}
+
+test('rail navigation locks during the API key check and stale key checks are ignored', () => {
+  const railBody = topLevelBlock(appJs, 'function railLocked(');
+  assert.match(railBody, /state\.keyLoading/);
+
+  const submitBody = topLevelBlock(appJs, 'async function handleKeySubmit(');
+  assert.match(submitBody, /state\.keyLoading = true;\s*syncRailNav\(\);/);
+  assert.match(
+    submitBody,
+    /const submitScreen = state\.screen;\s*const submitSeq = state\.navSeq;\s*const isStale = \(\) => state\.screen !== submitScreen \|\| state\.navSeq !== submitSeq;/,
+  );
+  assert.ok(
+    (submitBody.match(/if \(isStale\(\)\) return;/g) || []).length >= 3,
+    'handleKeySubmit must bail out after every await when the user navigated away',
+  );
+  assert.match(submitBody, /finally \{[\s\S]*?state\.keyLoading = false;[\s\S]*?syncRailNav\(\);/);
+
+  const uninstallBody = topLevelBlock(appJs, 'function openUninstallDialog(');
+  assert.match(uninstallBody, /if \(state\.keyLoading \|\| railLocked\(\)\) return;/);
+});
+
+test('components repair never keeps a stale diagnosis and forces a recheck', () => {
+  const repairBody = topLevelBlock(appJs, 'async function handleComponentsRepair(');
+  assert.match(repairBody, /await studio\.diagnoseComponents\(\)/);
+  assert.match(repairBody, /state\.components\.diagnosis = null;\s*renderComponentsDiagnosis\(null\);/);
+  assert.equal(
+    repairBody.includes('state.components.diagnosis = result.diagnosis || state.components.diagnosis'),
+    false,
+    'repair must not fall back to the pre-repair diagnosis',
+  );
+  assert.match(repairBody, /if \(!freshDiagnosis\)/);
+});
+
+test('install and rebuild screens surface temporary-folder cleanup warnings', () => {
+  const doneBody = topLevelBlock(appJs, 'function showDone(');
+  assert.match(doneBody, /Array\.isArray\(result\.warnings\)/);
+  assert.match(doneBody, /Не удалось удалить временную папку/);
+  assert.match(doneBody, /tempNote/);
+
+  const rebuildBody = topLevelBlock(appJs, 'async function handleRebuildSubmit(');
+  assert.match(rebuildBody, /Array\.isArray\(result\.warnings\)/);
+  assert.match(rebuildBody, /result\.shortcutFailed \|\| tempWarnings\.length > 0/);
+
+  assert.match(mainJs, /warnings: Array\.isArray\(result\.warnings\) \? result\.warnings : \[\]/);
+  assert.match(mainJs, /userAgent: 'TokenRouterStudio\/' \+ app\.getVersion\(\)/);
 });

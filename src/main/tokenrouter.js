@@ -3,15 +3,29 @@
 /**
  * TokenRouter API client.
  *
- * Only talks to https://api.tokenrouter.com. The API key is sent solely in the
- * Authorization header to that host and is never logged, cached on disk, or
- * included in error messages.
+ * Only talks to https://api.tokenrouter.com. This module sends the API key
+ * solely in the Authorization: Bearer header to that host; the direct-mode
+ * model test lives in profiles.js (x-api-key to the same host). The key is
+ * never logged, cached on disk, or included in error messages.
  */
 
 const API_BASE = 'https://api.tokenrouter.com';
 const KEY_PATTERN = /^[A-Za-z0-9._\-]{8,256}$/;
 const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}$/;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+// Structural limits on the normalized catalog: a response within the byte cap
+// can still contain hundreds of thousands of tiny rows, which would freeze or
+// exhaust the renderer when it builds a DOM row per model.
+const MAX_MODELS = 2000;
+const MAX_TAGS = 32;
+const MAX_TAG_LENGTH = 64;
+const MAX_ENDPOINTS = 16;
+const MAX_ENDPOINT_LENGTH = 64;
+const MAX_OWNED_BY_LENGTH = 128;
+// "free" as its own token, allowing the separators used by real model ids,
+// including the OpenRouter-style "provider/model:free" suffix.
+const FREE_RE = /(^|[/_:.-])free($|[-_/.:])/i;
+const RECOMMENDED_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1214-free';
 
 class AppError extends Error {
   constructor(code, status) {
@@ -36,17 +50,25 @@ function maskKey(key) {
   return `sk-••••••••${tail}`;
 }
 
+function cleanLabel(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
 function toTagList(value) {
-  if (Array.isArray(value)) {
-    return value.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim());
+  let raw;
+  if (Array.isArray(value)) raw = value;
+  else if (typeof value === 'string') raw = value.split(/[,;|]/);
+  else return [];
+  const tags = [];
+  for (const item of raw) {
+    if (tags.length >= MAX_TAGS) break;
+    const tag = cleanLabel(item, MAX_TAG_LENGTH);
+    if (tag) tags.push(tag);
   }
-  if (typeof value === 'string') {
-    return value
-      .split(/[,;|]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  }
-  return [];
+  return tags;
 }
 
 function normalizeModels(payload) {
@@ -63,22 +85,28 @@ function normalizeModels(payload) {
     if (!item || typeof item !== 'object') continue;
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     if (!isValidModelId(id) || seen.has(id)) continue;
+    if (models.length >= MAX_MODELS) break;
     seen.add(id);
-    const endpoints = Array.isArray(item.supported_endpoint_types)
-      ? item.supported_endpoint_types.filter((e) => typeof e === 'string' && e.trim())
-      : [];
+    const endpoints = [];
+    if (Array.isArray(item.supported_endpoint_types)) {
+      for (const entry of item.supported_endpoint_types) {
+        if (endpoints.length >= MAX_ENDPOINTS) break;
+        const endpoint = cleanLabel(entry, MAX_ENDPOINT_LENGTH);
+        if (endpoint) endpoints.push(endpoint);
+      }
+    }
     const segments = id.split('/');
     const provider = segments.length > 1 ? segments[0] : 'tokenrouter';
     const lower = id.toLowerCase();
     models.push({
       id,
       provider,
-      ownedBy: typeof item.owned_by === 'string' ? item.owned_by : '',
-      created: typeof item.created === 'number' ? item.created : 0,
+      ownedBy: cleanLabel(item.owned_by, MAX_OWNED_BY_LENGTH),
+      created: typeof item.created === 'number' && Number.isFinite(item.created) ? item.created : 0,
       tags: toTagList(item.tags),
       endpoints,
-      isFree: /(^|[/_-])free($|[-_/])/i.test(lower),
-      isRecommended: id === 'deepseek/deepseek-v4.1-flash-1214-free',
+      isFree: FREE_RE.test(lower),
+      isRecommended: id === RECOMMENDED_MODEL_ID,
     });
   }
 

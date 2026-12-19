@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session, clipbo
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const { spawn } = require('node:child_process');
 
@@ -17,6 +18,8 @@ const {
   writeInstall,
   buildLaunchCommand,
   deriveMasterKey,
+  proxyPortFor,
+  resolveProfileSlug,
   PROXY_PORT_MIN,
   PROXY_PORT_MAX,
 } = require('./installer');
@@ -27,6 +30,7 @@ const {
   collectUninstallPlan,
   collectProfileRemovalPlan,
   findInstall,
+  isVerifiedProfileDir,
   removePaths,
   pruneEmptyDirs,
   spawnWindowsCleanup,
@@ -42,6 +46,8 @@ const {
 } = require('./about');
 const {
   diagnoseProxyStatus,
+  verifyProfileProxyOwner,
+  checkPortListening,
   tailLog,
   stopProfileProxyProcesses,
   startProxy,
@@ -83,7 +89,7 @@ let installRegistry = null;
 let uninstallInProgress = false;
 let repairInProgress = false;
 const profileBusy = new Set();
-const tokenRouter = createTokenRouterClient();
+const tokenRouter = createTokenRouterClient({ userAgent: 'TokenRouterStudio/' + app.getVersion() });
 const installedDirs = new Map(); // profileDir -> launchPath
 const allowedRoots = new Set();
 
@@ -148,6 +154,44 @@ function registryInstalls() {
   }
 }
 
+/**
+ * Picks a proxy port for a model: the port already recorded for this model
+ * when it is free, otherwise the deterministic port derived from the model id,
+ * probing forward inside the profile range when another model already owns it
+ * or another process is listening on it.
+ */
+async function chooseProxyPort(modelId, options = {}) {
+  const isListening =
+    typeof options.isPortListening === 'function' ? options.isPortListening : checkPortListening;
+  const usedByOthers = new Set();
+  let ownPort = 0;
+  for (const entry of registryInstalls()) {
+    if (!entry || !Number.isInteger(entry.port)) continue;
+    if (entry.port < PROXY_PORT_MIN || entry.port > PROXY_PORT_MAX) continue;
+    if (entry.modelId === modelId) {
+      if (!ownPort) ownPort = entry.port;
+    } else {
+      usedByOthers.add(entry.port);
+    }
+  }
+  if (ownPort && !usedByOthers.has(ownPort)) return ownPort;
+  let candidate = proxyPortFor(modelId);
+  const span = PROXY_PORT_MAX - PROXY_PORT_MIN + 1;
+  for (let i = 0; i < span; i++) {
+    if (!usedByOthers.has(candidate)) {
+      let busy = false;
+      try {
+        busy = Boolean(await isListening(candidate));
+      } catch {
+        busy = false;
+      }
+      if (!busy) return candidate;
+    }
+    candidate = candidate >= PROXY_PORT_MAX ? PROXY_PORT_MIN : candidate + 1;
+  }
+  throw new Error('PORT_UNAVAILABLE');
+}
+
 function registryEntry(dir) {
   return findInstall(registryInstalls(), dir, process.platform);
 }
@@ -155,7 +199,27 @@ function registryEntry(dir) {
 function profileContext(rawDir) {
   const entry = registryEntry(rawDir);
   if (!entry) return null;
-  return { entry, view: buildProfileView(entry, {}) };
+  const view = buildProfileView(entry, {});
+  let verified = false;
+  if (view.dirExists && view.dir) {
+    try {
+      verified = isVerifiedProfileDir(view.dir);
+    } catch {
+      verified = false;
+    }
+  }
+  return { entry, view, verified };
+}
+
+/**
+ * Guard for `profiles:*` handlers that read, run or rewrite files inside the
+ * profile folder: the folder must exist and look like a real TokenRouter profile.
+ */
+function requireVerifiedProfile(ctx) {
+  if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+  if (!ctx.view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
+  if (!ctx.verified) return { ok: false, error: { code: 'UNVERIFIED_PROFILE' } };
+  return null;
 }
 
 function secretsFor(view) {
@@ -178,9 +242,29 @@ function removalOptions() {
   };
 }
 
+const SHORTCUT_MARKER = '(TokenRouter Studio)';
+
+function shortcutDescription(modelId) {
+  return `Claude Code — ${modelId} ${SHORTCUT_MARKER}`;
+}
+
 /**
- * Creates or replaces the desktop shortcut of a profile. Uses the documented
- * 'replace' operation, so recreating a shortcut never changes its contents.
+ * A desktop shortcut file name may only be reused when the file does not exist
+ * yet or when it already is a TokenRouter Studio shortcut for the same model.
+ * Foreign files and shortcuts of other models are never overwritten.
+ */
+function shortcutNameTaken(lnkPath, modelId) {
+  if (!fs.existsSync(lnkPath)) return false;
+  const existing = readShortcutSafe(lnkPath);
+  if (!existing || typeof existing.description !== 'string') return true;
+  if (!existing.description.includes(SHORTCUT_MARKER)) return true;
+  return existing.description !== shortcutDescription(modelId);
+}
+
+/**
+ * Creates or replaces the desktop shortcut of a profile. When the default file
+ * name is taken by a foreign file or another model, a slug-qualified name is
+ * used instead; the 'replace' operation never changes foreign shortcut contents.
  */
 function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
   if (process.platform !== 'win32') return { ok: false, code: 'UNSUPPORTED' };
@@ -195,7 +279,11 @@ function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
   });
   if (!payload) return { ok: false, code: 'SHORTCUT_FAILED' };
   try {
-    const lnk = path.join(desktop, shortcutFileName(modelId, slug));
+    let lnk = path.join(desktop, shortcutFileName(modelId, slug));
+    if (shortcutNameTaken(lnk, modelId)) {
+      lnk = path.join(desktop, shortcutFileName(modelId, slug, { alternate: true }));
+      if (shortcutNameTaken(lnk, modelId)) return { ok: false, code: 'SHORTCUT_FAILED' };
+    }
     const created = shell.writeShortcutLink(lnk, 'replace', payload);
     if (!created) return { ok: false, code: 'SHORTCUT_FAILED' };
     return { ok: true, path: lnk };
@@ -205,8 +293,25 @@ function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
 }
 
 /**
- * Launcher path recorded in the registry for an entry, but only when the
- * launcher lives directly inside the profile folder.
+ * True when `file` is a regular (non-symlink) file directly inside `dir`,
+ * with both paths resolved to their real on-disk location.
+ */
+function isRegularFileInside(dir, file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    const realDir = fs.realpathSync.native(path.resolve(dir));
+    const realFile = fs.realpathSync.native(path.resolve(file));
+    return samePath(path.dirname(realFile), realDir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launcher path for a registry entry, derived from the verified profile folder
+ * and its slug — a recorded `launchPath` is never trusted on its own. When the
+ * registry records a path, it must point to that same derived launcher.
  */
 function registryLaunchPath(entry) {
   if (!entry || typeof entry.dir !== 'string' || !entry.dir) return '';
@@ -216,36 +321,51 @@ function registryLaunchPath(entry) {
   } catch {
     return '';
   }
-  if (typeof entry.launchPath === 'string' && entry.launchPath) {
-    try {
-      const recorded = path.resolve(entry.launchPath);
-      if (samePath(path.dirname(recorded), dir)) return recorded;
-    } catch {
-      /* fall through to the computed launcher */
-    }
-  }
+  if (!isVerifiedProfileDir(dir)) return '';
   const view = buildProfileView(entry, {});
-  if (view.launchPath && samePath(path.dirname(view.launchPath), dir)) return path.resolve(view.launchPath);
-  return '';
+  if (!view.launchPath) return '';
+  let resolved;
+  try {
+    resolved = path.resolve(view.launchPath);
+  } catch {
+    return '';
+  }
+  if (!samePath(path.dirname(resolved), dir)) return '';
+  if (!/^launch-[a-z0-9][a-z0-9-]{0,47}\.(?:cmd|sh)$/i.test(path.basename(resolved))) return '';
+  if (!isRegularFileInside(dir, resolved)) return '';
+  if (typeof entry.launchPath === 'string' && entry.launchPath) {
+    let recorded;
+    try {
+      recorded = path.resolve(entry.launchPath);
+    } catch {
+      return '';
+    }
+    if (!samePath(recorded, resolved)) return '';
+  }
+  return resolved;
 }
 
 /**
- * Registry-based launch authorization: only the launcher recorded for a
+ * Registry-based launch authorization: only the launcher derived for a verified
  * profile in the app's registry (or one installed in this session) may be run.
  */
 function authorizeLaunch(launchPath) {
   if (typeof launchPath !== 'string' || !launchPath.trim()) return '';
+  if (/^[\\/]{2}[?.][\\/]/.test(launchPath.trim()) || /[\u0000-\u001f\u007f]/.test(launchPath)) return '';
   let resolved;
   try {
     resolved = path.resolve(launchPath);
   } catch {
     return '';
   }
-  const known = installedDirs.get(path.dirname(resolved));
-  if (known && samePath(known, resolved)) return resolved;
+  for (const [dir, known] of installedDirs) {
+    if (samePath(known, resolved) && isVerifiedProfileDir(dir) && isRegularFileInside(dir, resolved)) {
+      return resolved;
+    }
+  }
   for (const entry of registryInstalls()) {
     const recorded = registryLaunchPath(entry);
-    if (recorded && samePath(recorded, resolved)) return resolved;
+    if (recorded && samePath(recorded, resolved)) return recorded;
   }
   return '';
 }
@@ -261,8 +381,10 @@ function sanitizeClientError(raw) {
 
 function buildUninstallPlan() {
   let installs = [];
+  let installedByApp = { claude: false, uv: false, litellm: false };
   try {
     installs = installRegistry ? installRegistry.listInstalls() : [];
+    installedByApp = installRegistry ? installRegistry.getInstalledByApp() : installedByApp;
   } catch {
     installs = [];
   }
@@ -277,6 +399,7 @@ function buildUninstallPlan() {
     localAppDataDir: process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'),
     desktopDir,
     installs,
+    installedByApp,
     isPackaged: app.isPackaged,
     portableExe: process.env.PORTABLE_EXECUTABLE_FILE || '',
     readShortcut: readShortcutSafe,
@@ -299,12 +422,37 @@ function sendDepsProgress(event, progress) {
   }
 }
 
+// One dependency installation at a time: concurrent installers would fight
+// over the shared tool folders (uv / LiteLLM stop + reinstall).
+let depsInstallInFlight = false;
+
 async function installDependencies(event, mode, extra = {}) {
-  return ensureDependencies({
-    mode,
-    ...extra,
-    onProgress: (progress) => sendDepsProgress(event, progress),
-  });
+  if (depsInstallInFlight) {
+    throw new Error('BUSY');
+  }
+  depsInstallInFlight = true;
+  try {
+    const outcome = await ensureDependencies({
+      mode,
+      ...extra,
+      onProgress: (progress) => sendDepsProgress(event, progress),
+    });
+    // Remember which tools the app installed itself so the uninstaller never
+    // removes Claude Code / uv / LiteLLM installations that existed before.
+    try {
+      const results = outcome && outcome.results;
+      for (const component of ['claude', 'uv', 'litellm']) {
+        if (results && results[component] && results[component].status === 'installed' && installRegistry) {
+          installRegistry.markInstalledByApp(component);
+        }
+      }
+    } catch {
+      /* provenance is best-effort; the uninstaller stays conservative without it */
+    }
+    return outcome;
+  } finally {
+    depsInstallInFlight = false;
+  }
 }
 
 function readCacheOptimizerSource() {
@@ -316,23 +464,175 @@ function readCacheOptimizerSource() {
   }
 }
 
-function isAllowedToOpen(targetPath) {
+/**
+ * Resolves a renderer-supplied folder path for shell.openPath. Only existing
+ * directories inside an installed profile folder, a verified registered profile
+ * or a user-approved root folder are allowed; files are never opened.
+ */
+function resolveAllowedDir(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return { ok: false, code: 'NOT_ALLOWED' };
+  const trimmed = targetPath.trim();
+  if (/^[\\/]{2}[?.][\\/]/.test(trimmed) || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, code: 'NOT_ALLOWED' };
+  }
   let resolved;
   try {
-    resolved = path.resolve(String(targetPath));
+    resolved = path.resolve(trimmed);
+  } catch {
+    return { ok: false, code: 'NOT_ALLOWED' };
+  }
+  let canonical;
+  try {
+    canonical = fs.realpathSync.native(resolved);
+  } catch {
+    return { ok: false, code: 'NOT_FOUND' };
+  }
+  let stat;
+  try {
+    stat = fs.statSync(canonical);
+  } catch {
+    return { ok: false, code: 'NOT_FOUND' };
+  }
+  if (!stat.isDirectory()) return { ok: false, code: 'NOT_ALLOWED' };
+  const candidates = [];
+  for (const dir of installedDirs.keys()) candidates.push(dir);
+  for (const entry of registryInstalls()) {
+    if (entry && typeof entry.dir === 'string' && entry.dir && isVerifiedProfileDir(entry.dir)) {
+      candidates.push(entry.dir);
+    }
+  }
+  for (const root of allowedRoots) candidates.push(root);
+  for (const dir of candidates) {
+    let canonicalDir = '';
+    try {
+      canonicalDir = fs.realpathSync.native(path.resolve(dir));
+    } catch {
+      canonicalDir = '';
+    }
+    if (!canonicalDir) continue;
+    if (samePath(canonical, canonicalDir) || isInsideDir(canonical, canonicalDir)) {
+      return { ok: true, path: canonical };
+    }
+  }
+  return { ok: false, code: 'NOT_ALLOWED' };
+}
+
+/**
+ * Confirmation tokens bind a destructive action to the exact plan the user was
+ * shown. Preview handlers store the hash of the canonical target list and
+ * return an opaque token; confirm handlers rebuild the plan, recompute the
+ * hash and reject with PLAN_CHANGED when the targets are no longer identical.
+ */
+const PLAN_TOKEN_TTL_MS = 10 * 60 * 1000;
+const planTokens = new Map(); // scope -> { token, hash, createdAt }
+
+function targetListHash(targets) {
+  const normalized = Array.from(
+    new Set(
+      (Array.isArray(targets) ? targets : [])
+        .filter((value) => typeof value === 'string' && value.trim() !== '')
+        .map((value) => {
+          try {
+            return normKey(value);
+          } catch {
+            return value;
+          }
+        }),
+    ),
+  ).sort();
+  return crypto.createHash('sha256').update(normalized.join('\n'), 'utf8').digest('hex');
+}
+
+function prunePlanTokens(now) {
+  for (const [scope, issued] of planTokens) {
+    if (now - issued.createdAt > PLAN_TOKEN_TTL_MS) planTokens.delete(scope);
+  }
+}
+
+function issuePlanToken(scope, hash) {
+  const now = Date.now();
+  prunePlanTokens(now);
+  const token = crypto.randomBytes(16).toString('hex');
+  planTokens.set(scope, { token, hash, createdAt: now });
+  return token;
+}
+
+function verifyPlanToken(scope, payload, currentHash) {
+  const issued = planTokens.get(scope);
+  if (!issued || Date.now() - issued.createdAt > PLAN_TOKEN_TTL_MS) return { ok: false, code: 'PLAN_CHANGED' };
+  const supplied = payload && typeof payload.planToken === 'string' ? payload.planToken : '';
+  if (!supplied) return { ok: false, code: 'PLAN_CHANGED' };
+  const a = Buffer.from(supplied, 'utf8');
+  const b = Buffer.from(issued.token, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, code: 'PLAN_CHANGED' };
+  if (issued.hash !== currentHash) return { ok: false, code: 'PLAN_CHANGED' };
+  return { ok: true };
+}
+
+function profileDeleteScope(entry) {
+  return `profile-delete:${normKey(entry.dir)}`;
+}
+
+function profileRemovalTargets(plan) {
+  return [
+    plan.allowed ? 'allowed' : 'blocked',
+    plan.dirExists ? 'dir-exists' : '',
+    plan.shortcutExists ? 'shortcut-exists' : '',
+    plan.nothingToDelete ? 'nothing' : '',
+    plan.dir,
+    plan.dirPath,
+    plan.shortcut,
+    plan.shortcutPath,
+  ];
+}
+
+function uninstallPlanTargets(plan) {
+  return [
+    ...(plan.profileDirs || []),
+    ...(plan.shortcuts || []),
+    ...(plan.claudePaths || []),
+    ...(plan.litellmPaths || []),
+    ...(plan.pruneDirs || []),
+    plan.localBinDir,
+    plan.userDataDir,
+    plan.executable,
+    plan.willExit ? 'exit' : '',
+  ];
+}
+
+/**
+ * Formats the target list for the native confirmation dialog so the user sees
+ * the actual paths, not just counts.
+ */
+function formatDialogTargets(targets, limit = 15) {
+  const list = (Array.isArray(targets) ? targets : []).filter((value) => typeof value === 'string' && value);
+  const shown = list.slice(0, limit).map((value) => `• ${value}`);
+  if (list.length > limit) shown.push(`• … и ещё ${list.length - limit}`);
+  return shown.join('\n');
+}
+
+/**
+ * Extra confirmation in the main process for destructive actions, independent
+ * of the renderer dialogs. Returns true only when the user picks the confirm
+ * button (the cancel button is the default).
+ */
+async function confirmDestructive({ title, message, detail, confirmLabel }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: [confirmLabel || 'Удалить', 'Отмена'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: title || APP_NAME,
+      message: message || '',
+      detail: detail || '',
+    });
+    return Boolean(result && result.response === 0);
   } catch {
     return false;
   }
-  for (const dir of installedDirs.keys()) {
-    if (isInsideDir(resolved, dir)) return true;
-  }
-  for (const entry of registryInstalls()) {
-    if (entry && typeof entry.dir === 'string' && entry.dir && isInsideDir(resolved, entry.dir)) return true;
-  }
-  for (const root of allowedRoots) {
-    if (isInsideDir(resolved, root)) return true;
-  }
-  return false;
 }
 
 function createWindow() {
@@ -463,8 +763,13 @@ function registerIpc() {
   });
 
   handle('store:forget', () => {
-    keyStore.clear();
-    return { ok: true };
+    let cleared = false;
+    try {
+      cleared = keyStore.clear() === true;
+    } catch {
+      cleared = false;
+    }
+    return cleared ? { ok: true } : { ok: false, error: { code: 'CLEAR_FAILED' } };
   });
 
   handle('installer:chooseFolder', async () => {
@@ -521,15 +826,46 @@ function registerIpc() {
       // Derived (not random) so reinstalling the same profile keeps the same
       // local master key and a still-running proxy keeps working.
       const masterKey = mode === 'proxy' ? deriveMasterKey(apiKey, modelId) : undefined;
+      // The readable slug is lossy ("a/b-c" and "a-b/c" collide): reuse it only
+      // for a free folder or a verified profile of this same model, otherwise
+      // fall back to the deterministic hash-qualified slug.
+      const slug = resolveProfileSlug(baseDir, modelId);
+      if (!slug) {
+        return { ok: false, error: { code: 'ALREADY_EXISTS' } };
+      }
+      const bypassPermissions = data.bypassPermissions === true;
       const plan = createInstallPlan({
         modelId,
         apiKey,
         mode,
         masterKey,
-        bypassPermissions: Boolean(data.bypassPermissions === true),
+        slug,
+        bypassPermissions,
         cacheOptimizerSource: mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+        port: mode === 'proxy' ? await chooseProxyPort(modelId) : undefined,
       });
       const profileDir = path.join(baseDir, plan.slug);
+      // Never clobber a folder that is not already a TokenRouter profile for
+      // this exact model (e.g. a slug collision between two different models).
+      if (fs.existsSync(profileDir)) {
+        let lstat = null;
+        try {
+          lstat = fs.lstatSync(profileDir);
+        } catch {
+          lstat = null;
+        }
+        const disk =
+          lstat && !lstat.isSymbolicLink() ? readProfileSettings(profileDir, {}) : { hasSettings: false, modelId: '' };
+        if (
+          !lstat ||
+          lstat.isSymbolicLink() ||
+          !disk.hasSettings ||
+          disk.modelId !== modelId ||
+          !isVerifiedProfileDir(profileDir, { expectedModelId: modelId })
+        ) {
+          return { ok: false, error: { code: 'ALREADY_EXISTS' } };
+        }
+      }
       const result = writeInstall(profileDir, plan, { allowedRoot: baseDir });
       const launchPath = buildLaunchCommand(result.dir, plan.slug, mode);
 
@@ -562,11 +898,11 @@ function registerIpc() {
       let depsOutcome = { ok: true, detection: detectTooling(), results: {} };
       try {
         depsOutcome = await installDependencies(event, mode);
-      } catch {
+      } catch (error) {
         depsOutcome = {
           ok: false,
           detection: detectTooling(),
-          results: { general: { status: 'failed', code: 'INSTALL_FAILED' } },
+          results: { general: { status: 'failed', code: knownErrorCode(error, 'INSTALL_FAILED') } },
         };
       }
 
@@ -575,9 +911,14 @@ function registerIpc() {
         dir: result.dir,
         slug: plan.slug,
         displayName: plan.displayName,
+        // Echo the effective options so the renderer reports what was actually
+        // installed, even if the user flipped a control while the install ran.
+        mode,
+        bypassPermissions,
         proxyPort: plan.proxyPort,
         launchPath,
         shortcutPath,
+        warnings: Array.isArray(result.warnings) ? result.warnings : [],
         files: plan.files.map((file) => ({ name: file.name, description: file.description, sensitive: Boolean(file.sensitive) })),
         deps: depsOutcome.results,
         tooling: depsOutcome.detection,
@@ -596,8 +937,8 @@ function registerIpc() {
     try {
       const outcome = await installDependencies(event, mode);
       return { ok: true, deps: outcome.results, tooling: outcome.detection };
-    } catch {
-      return { ok: false, error: { code: 'INSTALL_FAILED' } };
+    } catch (error) {
+      return { ok: false, error: { code: knownErrorCode(error, 'INSTALL_FAILED') } };
     }
   });
 
@@ -619,11 +960,14 @@ function registerIpc() {
   });
 
   handle('shell:openPath', async (_event, target) => {
-    if (!isAllowedToOpen(target)) return { ok: false, error: { code: 'NOT_ALLOWED' } };
-    const resolved = path.resolve(String(target));
-    if (!fs.existsSync(resolved)) return { ok: false, error: { code: 'NOT_FOUND' } };
-    const message = await shell.openPath(resolved);
-    return message ? { ok: false, error: { code: 'OPEN_FAILED' } } : { ok: true };
+    const allowed = resolveAllowedDir(target);
+    if (!allowed.ok) return { ok: false, error: { code: allowed.code } };
+    try {
+      const message = await shell.openPath(allowed.path);
+      return message ? { ok: false, error: { code: 'OPEN_FAILED' } } : { ok: true };
+    } catch {
+      return { ok: false, error: { code: 'OPEN_FAILED' } };
+    }
   });
 
   handle('shell:openExternal', async (_event, rawUrl) => {
@@ -671,6 +1015,8 @@ function registerIpc() {
   handle('profiles:launch', async (_event, rawDir) => {
     const ctx = profileContext(rawDir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const launchPath = authorizeLaunch(ctx.view.launchPath);
     if (!launchPath) return { ok: false, error: { code: 'NOT_ALLOWED' } };
     if (!fs.existsSync(launchPath)) return { ok: false, error: { code: 'NOT_FOUND' } };
@@ -687,22 +1033,26 @@ function registerIpc() {
     if (process.platform !== 'win32') return { ok: false, error: { code: 'UNSUPPORTED' } };
     const ctx = profileContext(rawDir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const { view } = ctx;
-    if (!isValidModelId(view.modelId) || !view.dirExists || !view.launchPath || !view.launchExists) {
+    if (!isValidModelId(view.modelId) || !view.launchPath || !view.launchExists) {
       return { ok: false, error: { code: 'NOT_FOUND' } };
     }
+    const launchPath = authorizeLaunch(view.launchPath);
+    if (!launchPath) return { ok: false, error: { code: 'NOT_ALLOWED' } };
     const created = createShortcutForProfile({
       modelId: view.modelId,
       slug: view.slug,
       dir: view.dir,
-      launchPath: view.launchPath,
+      launchPath,
     });
     if (!created.ok) return { ok: false, error: { code: created.code || 'SHORTCUT_FAILED' } };
     try {
       if (installRegistry) {
         installRegistry.addInstall({
           dir: view.dir,
-          launchPath: view.launchPath,
+          launchPath,
           modelId: view.modelId,
           shortcutPath: created.path,
           mode: view.mode,
@@ -722,9 +1072,13 @@ function registerIpc() {
     try {
       const { entry, view } = ctx;
       const plan = collectProfileRemovalPlan(entry, removalOptions());
+      const planToken = plan.allowed
+        ? issuePlanToken(profileDeleteScope(entry), targetListHash(profileRemovalTargets(plan)))
+        : '';
       return {
         ok: true,
         plan,
+        planToken,
         view: {
           dir: view.dir,
           displayName: view.displayName,
@@ -752,6 +1106,22 @@ function registerIpc() {
     try {
       const plan = collectProfileRemovalPlan(entry, removalOptions());
       if (!plan.allowed) return { ok: false, error: { code: plan.reason || 'UNSAFE_PATH' } };
+      // The user must confirm exactly the targets shown in the preview dialog.
+      const scope = profileDeleteScope(entry);
+      const tokenCheck = verifyPlanToken(scope, data, targetListHash(profileRemovalTargets(plan)));
+      if (!tokenCheck.ok) return { ok: false, error: { code: tokenCheck.code } };
+      const confirmed = await confirmDestructive({
+        title: 'Удаление профиля',
+        message: `Удалить профиль «${ctx.view.displayName}» без возможности восстановления?`,
+        detail: plan.nothingToDelete
+          ? 'Файлов на диске нет — будет удалена только запись о профиле из списка приложения.'
+          : `Будут удалены папка ${plan.dirPath || plan.dir}${
+              plan.shortcut ? ` и ярлык ${plan.shortcutPath || plan.shortcut}` : ''
+            }.`,
+        confirmLabel: 'Удалить профиль',
+      });
+      if (!confirmed) return { ok: false, error: { code: 'CANCELLED' } };
+      planTokens.delete(scope);
       if (plan.nothingToDelete) {
         try {
           if (installRegistry) installRegistry.removeInstall(entry.dir);
@@ -796,10 +1166,11 @@ function registerIpc() {
     const ctx = profileContext(rawDir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
     const { view } = ctx;
+    if (view.dirExists && !ctx.verified) return { ok: false, error: { code: 'UNVERIFIED_PROFILE' } };
     if (view.mode !== 'proxy' || !view.port) return { ok: false, error: { code: 'NOT_PROXY' } };
     const secrets = secretsFor(view);
     try {
-      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
       const log = tailLog(view.dir, { maxLines: 40 });
       return { ok: true, status, log: log.text, logExists: log.exists };
     } catch (error) {
@@ -813,14 +1184,15 @@ function registerIpc() {
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
     const { view } = ctx;
     if (view.mode !== 'proxy' || !view.port) return { ok: false, error: { code: 'NOT_PROXY' } };
-    if (!view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const key = normKey(view.dir);
     if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
     profileBusy.add(key);
     try {
       const secrets = secretsFor(view);
       if (!secrets.masterKey) return { ok: false, error: { code: 'KEY_MISSING' } };
-      const before = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+      const before = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
       if (before.state === 'running') {
         const log = tailLog(view.dir, { maxLines: 40 });
         return { ok: true, already: true, status: before, log: log.text, logExists: log.exists };
@@ -843,7 +1215,7 @@ function registerIpc() {
         const log = tailLog(view.dir, { maxLines: 40 });
         return { ok: false, error: { code: started.code || 'PROXY_START_FAILED' }, log: log.text, logExists: log.exists };
       }
-      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
       const log = tailLog(view.dir, { maxLines: 40 });
       return { ok: true, status, log: log.text, logExists: log.exists };
     } catch (error) {
@@ -858,6 +1230,7 @@ function registerIpc() {
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
     const { view } = ctx;
     if (view.mode !== 'proxy' || !view.port) return { ok: false, error: { code: 'NOT_PROXY' } };
+    if (view.dirExists && !ctx.verified) return { ok: false, error: { code: 'UNVERIFIED_PROFILE' } };
     if (process.platform !== 'win32') return { ok: false, error: { code: 'UNSUPPORTED' } };
     const key = normKey(view.dir);
     if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
@@ -866,7 +1239,7 @@ function registerIpc() {
       const secrets = secretsFor(view);
       await stopProfileProxyProcesses(view.dir);
       const stopped = await stopProxy({ port: view.port });
-      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
       const log = tailLog(view.dir, { maxLines: 40 });
       if (!stopped.ok || !stopped.stopped) {
         return { ok: false, error: { code: 'STOP_FAILED' }, status, log: log.text, logExists: log.exists };
@@ -885,7 +1258,8 @@ function registerIpc() {
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
     const { view } = ctx;
     if (view.mode !== 'proxy' || !view.port) return { ok: false, error: { code: 'NOT_PROXY' } };
-    if (!view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const key = normKey(view.dir);
     if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
     profileBusy.add(key);
@@ -895,7 +1269,7 @@ function registerIpc() {
       await stopProfileProxyProcesses(view.dir);
       const stopped = await stopProxy({ port: view.port });
       if (stopped.ok && !stopped.stopped) {
-        const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+        const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
         const log = tailLog(view.dir, { maxLines: 40 });
         return { ok: false, error: { code: 'PORT_IN_USE' }, status, log: log.text, logExists: log.exists };
       }
@@ -904,7 +1278,7 @@ function registerIpc() {
       if (!started.ok) {
         return { ok: false, error: { code: started.code || 'PROXY_START_FAILED' }, log: log.text, logExists: log.exists };
       }
-      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey });
+      const status = await diagnoseProxyStatus({ port: view.port, masterKey: secrets.masterKey, profileDir: view.dir });
       return { ok: true, status, log: log.text, logExists: log.exists };
     } catch (error) {
       return { ok: false, error: { code: knownErrorCode(error, 'PROXY_START_FAILED') } };
@@ -919,8 +1293,9 @@ function registerIpc() {
     if (!isValidKeyShape(apiKey)) return { ok: false, error: { code: 'INVALID_KEY_FORMAT' } };
     const ctx = profileContext(data.dir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const { view } = ctx;
-    if (!view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
     const key = normKey(view.dir);
     if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
     profileBusy.add(key);
@@ -928,7 +1303,7 @@ function registerIpc() {
       const outcome = applyApiKeyUpdate({
         profileDir: view.dir,
         apiKey,
-        meta: { modelId: view.modelId, mode: view.mode, slug: view.slug, bypassPermissions: view.bypassPermissions },
+        meta: { modelId: view.modelId, mode: view.mode, slug: view.slug, bypassPermissions: view.bypassPermissions, port: view.port },
         cacheOptimizerSource: view.mode === 'proxy' ? readCacheOptimizerSource() : undefined,
       });
       return {
@@ -949,6 +1324,8 @@ function registerIpc() {
   handle('profiles:catalog', async (_event, rawDir) => {
     const ctx = profileContext(rawDir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const secrets = secretsFor(ctx.view);
     if (!isValidKeyShape(secrets.apiKey)) return { ok: false, error: { code: 'KEY_MISSING' } };
     try {
@@ -969,35 +1346,53 @@ function registerIpc() {
     if (!isValidModelId(modelId)) return { ok: false, error: { code: 'INVALID_MODEL' } };
     const ctx = profileContext(data.dir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const { entry, view } = ctx;
-    if (!view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
     const mode = data.mode === undefined ? view.mode : data.mode;
     if (!['direct', 'proxy'].includes(mode)) return { ok: false, error: { code: 'INVALID_MODE' } };
     const key = normKey(view.dir);
     if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
     profileBusy.add(key);
+    let reservedKey = '';
     try {
       const removal = collectProfileRemovalPlan(entry, removalOptions());
       if (!removal.allowed) return { ok: false, error: { code: removal.reason || 'UNSAFE_PATH' } };
       const secrets = secretsFor(view);
       if (!isValidKeyShape(secrets.apiKey)) return { ok: false, error: { code: 'KEY_MISSING' } };
       const masterKey = mode === 'proxy' ? deriveMasterKey(secrets.apiKey, modelId) : undefined;
+      const oldDir = path.resolve(view.dir);
+      const parentDir = path.dirname(oldDir);
+      const slug = resolveProfileSlug(parentDir, modelId);
+      if (!slug) return { ok: false, error: { code: 'ALREADY_EXISTS' } };
       const plan = createInstallPlan({
         modelId,
         apiKey: secrets.apiKey,
         mode,
         masterKey,
+        slug,
         bypassPermissions: view.bypassPermissions === true,
         cacheOptimizerSource: mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+        port: mode === 'proxy' ? await chooseProxyPort(modelId) : undefined,
       });
-      const oldDir = path.resolve(view.dir);
-      const parentDir = path.dirname(oldDir);
       const newDir = path.join(parentDir, plan.slug);
       const sameDir = samePath(oldDir, newDir);
       if (!sameDir) {
-        if (profileBusy.has(normKey(newDir))) return { ok: false, error: { code: 'BUSY' } };
+        // Reserve the destination folder before the confirmation dialog so a
+        // concurrent delete/rebuild/edit of that folder is rejected as BUSY
+        // instead of racing with the swap and registry update below.
+        reservedKey = normKey(newDir);
+        if (profileBusy.has(reservedKey)) return { ok: false, error: { code: 'BUSY' } };
+        profileBusy.add(reservedKey);
         if (fs.existsSync(newDir)) return { ok: false, error: { code: 'ALREADY_EXISTS' } };
       }
+      const confirmed = await confirmDestructive({
+        title: 'Пересборка профиля',
+        message: `Пересобрать профиль «${view.displayName}» под модель ${plan.displayName}?`,
+        detail: `Файлы профиля в папке ${view.dir} будут заменены. API-ключ профиля сохраняется.`,
+        confirmLabel: 'Пересобрать',
+      });
+      if (!confirmed) return { ok: false, error: { code: 'CANCELLED' } };
       const oldShortcutPath = view.shortcutPath && fs.existsSync(view.shortcutPath) ? view.shortcutPath : '';
       // Stop only the proxy processes of the old profile folder before changing its files.
       if (process.platform === 'win32' && view.mode === 'proxy') {
@@ -1075,8 +1470,12 @@ function registerIpc() {
       let depsOutcome = { ok: true, detection: detectTooling(), results: {} };
       try {
         depsOutcome = await installDependencies(event, mode);
-      } catch {
-        depsOutcome = { ok: false, detection: detectTooling(), results: { general: { status: 'failed', code: 'INSTALL_FAILED' } } };
+      } catch (error) {
+        depsOutcome = {
+          ok: false,
+          detection: detectTooling(),
+          results: { general: { status: 'failed', code: knownErrorCode(error, 'INSTALL_FAILED') } },
+        };
       }
       return {
         ok: true,
@@ -1091,6 +1490,7 @@ function registerIpc() {
         launchPath,
         shortcutPath,
         shortcutFailed,
+        warnings: Array.isArray(result.warnings) ? result.warnings : [],
         files: plan.files.map((file) => ({ name: file.name, description: file.description, sensitive: Boolean(file.sensitive) })),
         deps: depsOutcome.results,
         tooling: depsOutcome.detection,
@@ -1098,6 +1498,7 @@ function registerIpc() {
     } catch (error) {
       return { ok: false, error: { code: knownErrorCode(error, 'REBUILD_FAILED') } };
     } finally {
+      if (reservedKey) profileBusy.delete(reservedKey);
       profileBusy.delete(key);
     }
   });
@@ -1105,8 +1506,9 @@ function registerIpc() {
   handle('profiles:testModel', async (_event, rawDir) => {
     const ctx = profileContext(rawDir);
     if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
     const { view } = ctx;
-    if (!view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
     if (!isValidModelId(view.modelId) || (view.mode !== 'direct' && view.mode !== 'proxy')) {
       return { ok: false, error: { code: 'INVALID_PROFILE' } };
     }
@@ -1118,6 +1520,8 @@ function registerIpc() {
         apiKey: secrets.apiKey,
         masterKey: secrets.masterKey,
         port: view.port,
+        profileDir: view.dir,
+        verifyOwner: verifyProfileProxyOwner,
         userAgent: 'TokenRouterStudio/' + app.getVersion(),
       });
     } catch {
@@ -1167,11 +1571,11 @@ function registerIpc() {
       let depsOutcome;
       try {
         depsOutcome = await installDependencies(event, 'proxy', { forceLitellm });
-      } catch {
+      } catch (error) {
         depsOutcome = {
           ok: false,
           detection: detectTooling(),
-          results: { general: { status: 'failed', code: 'INSTALL_FAILED' } },
+          results: { general: { status: 'failed', code: knownErrorCode(error, 'INSTALL_FAILED') } },
         };
       }
       let diagnosis = null;
@@ -1244,7 +1648,9 @@ function registerIpc() {
 
   handle('app:uninstallPreview', () => {
     try {
-      return { ok: true, plan: buildUninstallPlan() };
+      const plan = buildUninstallPlan();
+      const planToken = issuePlanToken('uninstall', targetListHash(uninstallPlanTargets(plan)));
+      return { ok: true, plan, planToken };
     } catch {
       return { ok: false, error: { code: 'UNINSTALL_FAILED' } };
     }
@@ -1260,6 +1666,42 @@ function registerIpc() {
     uninstallInProgress = true;
     try {
       const plan = buildUninstallPlan();
+      // Only the exact plan shown in the preview dialog may be executed.
+      const tokenCheck = verifyPlanToken('uninstall', payload, targetListHash(uninstallPlanTargets(plan)));
+      if (!tokenCheck.ok) {
+        uninstallInProgress = false;
+        return { ok: false, error: { code: tokenCheck.code } };
+      }
+      const externalTools = [];
+      if (plan.claudePaths.length > 0) externalTools.push('Claude Code');
+      if (plan.litellmPaths.length > 0) externalTools.push('LiteLLM и окружение uv');
+      const toolsNote =
+        externalTools.length > 0
+          ? `${externalTools.join(', ')} (установлены приложением)`
+          : 'только то, что установило приложение (посторонние Claude Code, uv и LiteLLM не затрагиваются)';
+      const targetLines = formatDialogTargets([
+        ...plan.profileDirs,
+        ...plan.shortcuts,
+        ...plan.claudePaths,
+        ...plan.litellmPaths,
+        ...plan.pruneDirs,
+        plan.localBinDir,
+        plan.userDataDir,
+        plan.executable,
+      ]);
+      const confirmed = await confirmDestructive({
+        title: 'Удаление TokenRouter Studio',
+        message: 'Удалить TokenRouter Studio и связанные данные?',
+        detail: `Будут удалены профили Claude Code (${plan.profileDirs.length}) вместе с сохранёнными ключами, ярлыки (${plan.shortcuts.length}), данные приложения, а также ${toolsNote}. Отменить это действие нельзя.${
+          targetLines ? `\n\n${targetLines}` : ''
+        }`,
+        confirmLabel: 'Удалить всё',
+      });
+      if (!confirmed) {
+        uninstallInProgress = false;
+        return { ok: false, error: { code: 'CANCELLED' } };
+      }
+      planTokens.delete('uninstall');
       const removed = {
         profiles: [],
         shortcuts: [],
@@ -1278,8 +1720,8 @@ function registerIpc() {
       removed.profiles = profilesResult.removed;
       failed.push(...profilesResult.failed);
 
-      // Claude Code and LiteLLM (with their uv environment) are removed too, so
-      // no traces of the tools the app relied on stay on the machine.
+      // Claude Code and LiteLLM (with their uv environment) are removed only
+      // when the app installed them itself (see plan.claudePaths / litellmPaths).
       const claudeResult = removePaths(plan.claudePaths);
       removed.claude = claudeResult.removed;
       failed.push(...claudeResult.failed);

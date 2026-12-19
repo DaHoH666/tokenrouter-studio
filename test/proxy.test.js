@@ -10,6 +10,8 @@ const { EventEmitter } = require('node:events');
 const {
   PROXY_HOST,
   LOG_FILE,
+  MAX_PROBE_BYTES,
+  OWNER_CHECK_SCRIPT,
   assertPort,
   proxyBaseUrl,
   parseEnvText,
@@ -17,6 +19,7 @@ const {
   checkPortListening,
   probeProxy,
   diagnoseProxyStatus,
+  verifyProfileProxyOwner,
   tailLog,
   detectLogFailure,
   stopProfileProxyProcesses,
@@ -448,6 +451,18 @@ test('stopProfileProxyProcesses is Windows-only and targets only the profile pat
   assert.match(script, /TR_STOP_PROFILE_DIR/);
   assert.match(script, /Get-CimInstance/);
   assert.match(script, /taskkill\.exe/);
+  // Only LiteLLM processes started with --config "<profile>\config.yaml" are
+  // matched; Claude Code sessions (--settings "<profile>\settings.*.json") and
+  // any other process that merely mentions the profile directory must survive.
+  assert.match(script, /config\.yaml/);
+  assert.match(script, /--config/);
+  assert.match(script, /\[regex\]::IsMatch\(\$_\.CommandLine, \$configRegex\)/);
+  // Only known proxy image names running with this profile's --config are matched.
+  assert.match(script, /\$proxyImages = @\('python\.exe'/);
+  assert.match(script, /\$proxyImages -contains \(\[string\]\$_\.Name\)\.ToLowerInvariant\(\)/);
+  assert.equal(script.includes('ExecutablePath'), false);
+  assert.equal(script.includes('CommandLine.IndexOf($needle'), false);
+  assert.equal(script.includes('CommandLine -like'), false);
   assert.equal(spawned.options.windowsHide, true);
   assert.equal(spawned.options.env.TR_STOP_PROFILE_DIR, path.resolve('C:\\Profiles\\p'));
   assert.equal(script.includes('C:\\Profiles\\p'), false, 'profile path must travel via env, not the command line');
@@ -676,6 +691,77 @@ test('startProxy checks only log lines written by this run and detects startup f
   }
 });
 
+test('startProxy default log reader uses byte offsets and detects real startup failures', async (t) => {
+  const dir = makeProfileDir(t);
+  const logPath = path.join(dir, LOG_FILE);
+  // Cyrillic text makes the UTF-8 byte length differ from the JS string length.
+  const staleText = `старый запуск: прокси работал\n${'строка журнала\n'.repeat(20)}`;
+
+  const run = async (appended) => {
+    fs.writeFileSync(logPath, staleText);
+    const result = await startProxy({
+      profileDir: dir,
+      port: 4001,
+      platform: 'win32',
+      env: {},
+      spawnFn: () => {
+        fs.appendFileSync(logPath, appended);
+        return { on() {}, unref() {} };
+      },
+      probeFn: async () => ({ healthOk: false, modelsOk: false, code: 'NOT_RUNNING' }),
+      sleepFn: async () => {
+        throw new Error('sleep must not be reached when a failure marker is detected');
+      },
+      openLog: () => 3,
+      closeLog: () => {},
+    });
+    return result;
+  };
+
+  assert.deepEqual(await run('ERROR: failed to locate pyvenv.cfg near C:\\uv\\tools\\litellm\n'), {
+    ok: false,
+    code: 'LITELLM_BROKEN',
+  });
+  assert.deepEqual(await run('Traceback: TypeError: NoneType takes no arguments\n'), {
+    ok: false,
+    code: 'LITELLM_INCOMPLETE',
+  });
+  assert.deepEqual(await run('[x] LiteLLM was not found: "%USERPROFILE%\\.local\\bin\\litellm.exe"\n'), {
+    ok: false,
+    code: 'LITELLM_MISSING',
+  });
+
+  // A marker left in the file by an older attempt must not fail a fresh start.
+  fs.writeFileSync(logPath, `failed to locate pyvenv.cfg\n${staleText}`);
+  const stale = await startProxy({
+    profileDir: dir,
+    port: 4001,
+    platform: 'win32',
+    env: {},
+    spawnFn: () => ({ on() {}, unref() {} }),
+    probeFn: async () => ({ healthOk: true, modelsOk: true, code: 'OK', httpStatus: 200, modelCount: 1 }),
+    sleepFn: async () => {},
+    openLog: () => 3,
+    closeLog: () => {},
+  });
+  assert.deepEqual(stale, { ok: true, port: 4001 });
+});
+
+test('tailLog reads only the tail of large log files', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, LOG_FILE);
+  const filler = `${'строка журнала '.repeat(20)}\n`.repeat(400); // > 150 KB
+  fs.writeFileSync(file, filler + 'line A\nline B\n');
+  const tail = tailLog(dir, { maxLines: 2 });
+  assert.equal(tail.exists, true);
+  assert.deepEqual(tail.text.split('\n'), ['line A', 'line B']);
+
+  const many = [];
+  for (let i = 0; i < 100; i++) many.push(`line ${i}`);
+  fs.writeFileSync(file, many.join('\n'));
+  assert.equal(tailLog(dir, { maxLines: 5, maxBytes: 24 }).text.split('\n').pop(), 'line 99');
+});
+
 test('stopProxy waits until the port stops answering or listening', async () => {
   const stopped = await stopProxy({
     port: 4001,
@@ -734,4 +820,348 @@ test('waitForProxyHealth stops the old process and starts the proxy again', asyn
   });
   assert.deepEqual(result, { ok: true, port: 4001 });
   assert.equal(probeCalls >= 2, true);
+});
+
+function streamResponse(status, { chunk, maxChunks = 100000, cancelSpy, headers } = {}) {
+  let sent = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (sent >= maxChunks) {
+        controller.close();
+        return;
+      }
+      sent += 1;
+      controller.enqueue(chunk || new Uint8Array(8).fill(0x61));
+    },
+    cancel() {
+      if (cancelSpy) cancelSpy();
+    },
+  });
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => (headers && name.toLowerCase() === 'content-length' ? headers['content-length'] : null) },
+    body: stream,
+  };
+}
+
+test('probeProxy caps response bodies and enforces the deadline while reading', async () => {
+  // Заявленный Content-Length больше лимита: тело даже не читается.
+  let cancelled = 0;
+  const declaredHuge = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    fetchImpl: fakeFetch({
+      '/health/liveliness': () => jsonResponse(200, {}),
+      '/v1/models': () =>
+        streamResponse(200, { cancelSpy: () => { cancelled += 1; }, headers: { 'content-length': String(MAX_PROBE_BYTES + 1) } }),
+    }),
+  });
+  assert.equal(declaredHuge.code, 'BAD_RESPONSE');
+  assert.equal(declaredHuge.healthOk, true);
+  assert.equal(declaredHuge.modelsOk, false);
+  assert.equal(cancelled, 1);
+
+  // Поток без Content-Length: чтение останавливается на лимите.
+  let streamCancelled = 0;
+  const hugeStream = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    maxBytes: 64,
+    fetchImpl: fakeFetch({
+      '/health/liveliness': () => jsonResponse(200, {}),
+      '/v1/models': () => streamResponse(200, { cancelSpy: () => { streamCancelled += 1; } }),
+    }),
+  });
+  assert.equal(hugeStream.code, 'BAD_RESPONSE');
+  assert.equal(hugeStream.modelsOk, false);
+  assert.equal(streamCancelled, 1);
+
+  // Зависшее тело: дедлайн срабатывает, даже если поток игнорирует signal.
+  let stalledCancelled = 0;
+  const stalledStream = new ReadableStream({
+    pull() {
+      return new Promise(() => {});
+    },
+    cancel() {
+      stalledCancelled += 1;
+    },
+  });
+  const startedAt = Date.now();
+  const stalled = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    timeoutMs: 40,
+    fetchImpl: fakeFetch({
+      '/health/liveliness': () => jsonResponse(200, {}),
+      '/v1/models': () => ({ ok: true, status: 200, headers: { get: () => null }, body: stalledStream }),
+    }),
+  });
+  assert.equal(stalled.code, 'TIMEOUT');
+  assert.equal(stalled.healthOk, true);
+  assert.equal(stalled.modelsOk, false);
+  assert.equal(Date.now() - startedAt < 1500, true);
+  assert.equal(stalledCancelled, 1);
+
+  // Тело /health тоже закрывается, чтобы не держать соединение и сокет.
+  let healthCancelled = 0;
+  const healthBody = await probeProxy({
+    port: 4001,
+    masterKey: '',
+    fetchImpl: fakeFetch({
+      '/health/liveliness': () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: { cancel: () => { healthCancelled += 1; } },
+      }),
+    }),
+  });
+  assert.equal(healthBody.code, 'NO_KEY');
+  assert.equal(healthCancelled, 1);
+});
+
+test('probeProxy verifies listener ownership before sending the master key', async () => {
+  const routes = {
+    '/health/liveliness': () => jsonResponse(200, { status: 'healthy' }),
+    '/v1/models': () => jsonResponse(200, { data: [{ id: 'a' }] }),
+  };
+  for (const verdict of ['FOREIGN', 'NONE', 'UNKNOWN', 'UNSUPPORTED', '']) {
+    const calls = [];
+    const seen = [];
+    const result = await probeProxy({
+      port: 4001,
+      masterKey: MASTER,
+      profileDir: 'C:\\Profiles\\p',
+      fetchImpl: fakeFetch(routes, calls),
+      verifyOwner: async (port, dir) => {
+        seen.push([port, dir]);
+        return verdict;
+      },
+    });
+    assert.equal(result.healthOk, true);
+    assert.equal(result.modelsOk, false);
+    assert.equal(result.code, 'FOREIGN_LISTENER', `verdict ${verdict}`);
+    assert.deepEqual(seen, [[4001, 'C:\\Profiles\\p']]);
+    assert.equal(calls.length, 1, 'master key must not be sent to an unverified listener');
+    assert.equal(calls.some((c) => c.options.headers && c.options.headers.Authorization), false);
+  }
+
+  const throwing = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    profileDir: 'C:\\Profiles\\p',
+    fetchImpl: fakeFetch(routes, []),
+    verifyOwner: async () => {
+      throw new Error('powershell failed');
+    },
+  });
+  assert.equal(throwing.code, 'FOREIGN_LISTENER');
+
+  const calls = [];
+  const ok = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    profileDir: 'C:\\Profiles\\p',
+    fetchImpl: fakeFetch(routes, calls),
+    verifyOwner: async () => 'ok',
+  });
+  assert.equal(ok.code, 'OK');
+  assert.equal(ok.modelsOk, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].options.headers.Authorization, `Bearer ${MASTER}`);
+
+  // Без profileDir проверка владельца не выполняется (обратная совместимость probeProxy).
+  let ownerCalled = 0;
+  const noDir = await probeProxy({
+    port: 4001,
+    masterKey: MASTER,
+    fetchImpl: fakeFetch(routes, []),
+    verifyOwner: async () => {
+      ownerCalled += 1;
+      return 'FOREIGN';
+    },
+  });
+  assert.equal(noDir.code, 'OK');
+  assert.equal(ownerCalled, 0);
+});
+
+test('diagnoseProxyStatus reports foreign listeners as foreign and never sends the key', async () => {
+  const calls = [];
+  const status = await diagnoseProxyStatus({
+    port: 4567,
+    masterKey: MASTER,
+    profileDir: 'C:\\Profiles\\p',
+    fetchImpl: fakeFetch(
+      {
+        '/health/liveliness': () => jsonResponse(200, {}),
+        '/v1/models': () => jsonResponse(200, { data: [] }),
+      },
+      calls,
+    ),
+    verifyOwner: async () => 'FOREIGN',
+  });
+  assert.equal(status.state, 'foreign');
+  assert.equal(status.code, 'FOREIGN_LISTENER');
+  assert.equal(status.healthOk, true);
+  assert.equal(status.modelsOk, false);
+  assert.equal(status.port, 4567);
+  assert.equal(calls.length, 1);
+});
+
+test('verifyProfileProxyOwner runs a scoped ownership check via env variables', async () => {
+  assert.equal(await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', { platform: 'linux' }), 'UNSUPPORTED');
+  assert.equal(await verifyProfileProxyOwner(80, 'C:\\Profiles\\p', { platform: 'win32' }), 'UNKNOWN');
+  assert.equal(await verifyProfileProxyOwner(4001, '', { platform: 'win32' }), 'UNKNOWN');
+  assert.equal(await verifyProfileProxyOwner(4001, 'C:\\', { platform: 'win32' }), 'UNKNOWN');
+
+  const makeChild = () => {
+    const child = new EventEmitter();
+    child.killed = false;
+    child.stdout = new EventEmitter();
+    child.kill = () => {
+      child.killed = true;
+    };
+    return child;
+  };
+
+  let spawned = null;
+  const okChild = makeChild();
+  const ok = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+    platform: 'win32',
+    env: { SystemRoot: 'C:\\Windows' },
+    spawnFn: (cmd, args, options) => {
+      spawned = { cmd, args, options };
+      setImmediate(() => {
+        okChild.stdout.emit('data', Buffer.from('OK\r\n'));
+        okChild.emit('close', 0);
+      });
+      return okChild;
+    },
+  });
+  assert.equal(ok, 'OK');
+  assert.equal(spawned.cmd, path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  assert.equal(spawned.args[0], '-NoProfile');
+  assert.equal(spawned.args[1], '-NonInteractive');
+  assert.equal(spawned.args.includes('-ExecutionPolicy'), true);
+  assert.equal(spawned.args.includes('-Command'), true);
+  const script = spawned.args[spawned.args.length - 1];
+  assert.equal(script, OWNER_CHECK_SCRIPT);
+  assert.match(script, /TR_PROXY_PORT/);
+  assert.match(script, /TR_PROXY_PROFILE_DIR/);
+  assert.match(script, /Get-NetTCPConnection/);
+  assert.match(script, /Win32_Process/);
+  assert.match(script, /--config/);
+  assert.match(script, /config\.yaml/);
+  assert.match(script, /\$proxyImages/);
+  assert.equal(script.includes('C:\\Profiles\\p'), false, 'profile path must travel via env, not the command line');
+  assert.equal(spawned.options.windowsHide, true);
+  assert.deepEqual(spawned.options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.equal(spawned.options.env.TR_PROXY_PORT, '4001');
+  assert.equal(spawned.options.env.TR_PROXY_PROFILE_DIR, path.resolve('C:\\Profiles\\p'));
+  assert.equal(spawned.options.env.SystemRoot, 'C:\\Windows');
+
+  for (const [out, expected] of [
+    ['FOREIGN', 'FOREIGN'],
+    ['none\n', 'NONE'],
+    ['something else', 'UNKNOWN'],
+    ['', 'UNKNOWN'],
+  ]) {
+    const child = makeChild();
+    const verdict = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+      platform: 'win32',
+      env: {},
+      spawnFn: () => {
+        setImmediate(() => {
+          if (out) child.stdout.emit('data', out);
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    });
+    assert.equal(verdict, expected, `output ${JSON.stringify(out)}`);
+  }
+
+  const hungChild = makeChild();
+  const hung = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+    platform: 'win32',
+    env: {},
+    timeoutMs: 25,
+    spawnFn: () => hungChild,
+  });
+  assert.equal(hung, 'UNKNOWN');
+  assert.equal(hungChild.killed, true);
+
+  const errChild = makeChild();
+  const errored = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+    platform: 'win32',
+    env: {},
+    spawnFn: () => {
+      setImmediate(() => errChild.emit('error', new Error('ENOENT')));
+      return errChild;
+    },
+  });
+  assert.equal(errored, 'UNKNOWN');
+
+  const threw = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+    platform: 'win32',
+    env: {},
+    spawnFn: () => {
+      throw new Error('cannot spawn');
+    },
+  });
+  assert.equal(threw, 'UNKNOWN');
+
+  const nothing = await verifyProfileProxyOwner(4001, 'C:\\Profiles\\p', {
+    platform: 'win32',
+    env: {},
+    spawnFn: () => null,
+  });
+  assert.equal(nothing, 'UNKNOWN');
+});
+
+test('startProxy refuses a port held by a foreign listener without sending the key', async (t) => {
+  const dir = makeProfileDir(t);
+  const calls = [];
+  let spawned = 0;
+  const result = await startProxy({
+    profileDir: dir,
+    port: 4001,
+    platform: 'win32',
+    env: {},
+    spawnFn: () => {
+      spawned += 1;
+      return { on() {}, unref() {} };
+    },
+    fetchImpl: fakeFetch(
+      {
+        '/health/liveliness': () => jsonResponse(200, {}),
+        '/v1/models': () => jsonResponse(200, { data: [] }),
+      },
+      calls,
+    ),
+    verifyOwner: async () => 'FOREIGN',
+    openLog: () => 3,
+    closeLog: () => {},
+    statSize: () => 0,
+  });
+  assert.deepEqual(result, { ok: false, code: 'PORT_IN_USE' });
+  assert.equal(spawned, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:4001/health/liveliness');
+});
+
+test('tailLog folds the home directory while keeping other paths', (t) => {
+  const dir = tempDir(t);
+  const home = os.homedir();
+  const foreignPath = 'C:\\ProgramData\\SomeTool\\logs\\app.log';
+  fs.writeFileSync(
+    path.join(dir, LOG_FILE),
+    [`trace ${path.join(home, 'claude', 'profile', 'config.yaml')}`, `other ${foreignPath}`, ''].join('\r\n'),
+  );
+  const tail = tailLog(dir);
+  assert.equal(tail.exists, true);
+  assert.equal(tail.text.includes(home), false);
+  assert.match(tail.text, /~[\\/]claude[\\/]profile[\\/]config\.yaml/);
+  assert.equal(tail.text.includes(foreignPath), true);
 });
