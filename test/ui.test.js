@@ -109,6 +109,17 @@ test('main process confirms destructive actions and restricts launch, shortcut a
   assert.match(recreateBody, /authorizeLaunch\(view\.launchPath\)/);
   assert.doesNotMatch(recreateBody, /launchPath:\s*view\.launchPath/);
 
+  // shell.writeShortcutLink with 'replace' returns false when the .lnk does not
+  // exist yet (SHORTCUT_FAILED on the first shortcut creation), so the write
+  // operation must be chosen from the file state instead of hard-coded 'replace'.
+  const shortcutStart = mainJs.indexOf('function createShortcutForProfile(');
+  const shortcutEnd = mainJs.indexOf('\nfunction ', shortcutStart + 1);
+  assert.ok(shortcutStart > 0 && shortcutEnd > shortcutStart, 'createShortcutForProfile must be defined');
+  const shortcutBody = mainJs.slice(shortcutStart, shortcutEnd);
+  assert.match(shortcutBody, /shortcutWriteOperation\(fs\.existsSync\(lnk\)\)/);
+  assert.doesNotMatch(shortcutBody, /writeShortcutLink\(\s*lnk\s*,\s*'replace'/);
+  assert.doesNotMatch(shortcutBody, /writeShortcutLink\(\s*lnk\s*,\s*'create'/);
+
   // shell:openPath only opens existing folders inside allowed locations.
   assert.match(handlerBody('shell:openPath'), /resolveAllowedDir\(target\)/);
   const resolveStart = mainJs.indexOf('function resolveAllowedDir(');

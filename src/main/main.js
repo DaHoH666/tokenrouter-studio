@@ -59,6 +59,7 @@ const {
   buildProfileView,
   applyApiKeyUpdate,
   shortcutFileName,
+  shortcutWriteOperation,
   buildShortcutPayload,
   testModelRequest,
   readCacheSummary,
@@ -264,7 +265,9 @@ function shortcutNameTaken(lnkPath, modelId) {
 /**
  * Creates or replaces the desktop shortcut of a profile. When the default file
  * name is taken by a foreign file or another model, a slug-qualified name is
- * used instead; the 'replace' operation never changes foreign shortcut contents.
+ * used instead. An existing shortcut is only ever replaced after the check
+ * confirmed it belongs to this model; a missing one is created with the
+ * 'create' operation, because 'replace' fails when the .lnk does not exist.
  */
 function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
   if (process.platform !== 'win32') return { ok: false, code: 'UNSUPPORTED' };
@@ -284,7 +287,7 @@ function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
       lnk = path.join(desktop, shortcutFileName(modelId, slug, { alternate: true }));
       if (shortcutNameTaken(lnk, modelId)) return { ok: false, code: 'SHORTCUT_FAILED' };
     }
-    const created = shell.writeShortcutLink(lnk, 'replace', payload);
+    const created = shell.writeShortcutLink(lnk, shortcutWriteOperation(fs.existsSync(lnk)), payload);
     if (!created) return { ok: false, code: 'SHORTCUT_FAILED' };
     return { ok: true, path: lnk };
   } catch {

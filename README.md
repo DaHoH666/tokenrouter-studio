@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://dahoh666.github.io/tokenrouter-studio/"><img src="https://img.shields.io/badge/%D1%81%D0%B0%D0%B9%D1%82-%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D0%B0-6d8bff?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Сайт проекта"></a>
-  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.1/TokenRouter-Studio-1.2.1-win-x64.exe"><img src="https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-EXE%20%D0%B4%D0%BB%D1%8F%20Windows-6d8bff?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать EXE для Windows"></a>
+  <a href="https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.2/TokenRouter-Studio-1.2.2-win-x64.exe"><img src="https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-EXE%20%D0%B4%D0%BB%D1%8F%20Windows-6d8bff?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать EXE для Windows"></a>
 </p>
 
 <p align="center">
@@ -43,12 +43,12 @@
 
 | Платформа | Файл | Размер | SHA-256 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | [`TokenRouter-Studio-1.2.1-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.1/TokenRouter-Studio-1.2.1-win-x64.exe) | ≈ 106 МБ | `A500FE9B6A77F359A9EA408B372938D12C3C653365C9CE24795DA1E80433D477` |
+| Windows 10/11 x64 | [`TokenRouter-Studio-1.2.2-win-x64.exe`](https://github.com/DaHoH666/tokenrouter-studio/releases/download/v1.2.2/TokenRouter-Studio-1.2.2-win-x64.exe) | ≈ 106 МБ | `7AD845B127B84B4CC8857067EAB6BCAD7E8E3825F2694B8D892C504E0C6482F9` |
 
 Проверить файл после скачивания:
 
 ```powershell
-Get-FileHash .\TokenRouter-Studio-1.2.1-win-x64.exe -Algorithm SHA256
+Get-FileHash .\TokenRouter-Studio-1.2.2-win-x64.exe -Algorithm SHA256
 ```
 
 ## Скриншоты
@@ -117,7 +117,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 npm run dist
 ```
 
-Готовый файл: `dist\TokenRouter-Studio-1.2.1-win-x64.exe` — единственный артефакт: портативный однофайловый EXE для Windows x64 (NSIS-установщик не собирается). При первом запуске EXE распаковывает приложение во временную папку и запускает его. Сборка не подписана сертификатом кода (`signExecutable: false`), поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель». В свойствах EXE указан автор/издатель `DaHoH666`.
+Готовый файл: `dist\TokenRouter-Studio-1.2.2-win-x64.exe` — единственный артефакт: портативный однофайловый EXE для Windows x64 (NSIS-установщик не собирается). При первом запуске EXE распаковывает приложение во временную папку и запускает его. Сборка не подписана сертификатом кода (`signExecutable: false`), поэтому SmartScreen при первом запуске может показать предупреждение «Неизвестный издатель». В свойствах EXE указан автор/издатель `DaHoH666`.
 
 Перерисовать иконки из `assets/logo.svg`:
 
@@ -133,13 +133,13 @@ npm run icon
 npm test
 ```
 
-210 модульных тестов (`node --test`):
+211 модульных тестов (`node --test`):
 
 - `api.test.js` — клиент TokenRouter: заголовки, `redirect: 'error'`, `credentials: 'omit'`, лимит размера ответа (включая потоковое тело и таймаут, покрывающий чтение тела), коды ошибок, отсутствие утечки ключа в ошибках;
 - `installer.test.js` — генератор профиля (включая `permissions.defaultMode: bypassPermissions` только при явном включении), запись файлов, права доступа на POSIX (файлы с ключом — `0600`, лаунчеры — `0700`), защита от выхода за пределы папки, согласованность явного порта во всех файлах профиля, предупреждения о неубранных временных папках;
 - `uninstaller.test.js` — реестр установок (включая `mode`/`port`/`slug` и очистку повреждённых записей), разбор ярлыков, сборка плана удаления, защита опасных путей, скрипт отложенной очистки, запуск PowerShell из `.ps1`-файла с самоудалением, эксклюзивная запись вспомогательного файла с правами `0600`;
 - `deps.test.js` — автоустановка компонентов: статусы `present/installed/failed/skipped`, коды ошибок, прогресс;
-- `profiles.test.js` — «Мои профили»: разбор `settings.*.json` и `env`, обновление API-ключа (смена мастер-ключа), тестовый запрос к модели (напрямую и через прокси, лимиты токенов, коды ошибок, маскировка), статистика кэша DeepSeek, проверки пути профиля;
+- `profiles.test.js` — «Мои профили»: разбор `settings.*.json` и `env`, обновление API-ключа (смена мастер-ключа), тестовый запрос к модели (напрямую и через прокси, лимиты токенов, коды ошибок, маскировка), статистика кэша DeepSeek, проверки пути профиля, выбор операции записи ярлыка (`'create'` для отсутствующего `.lnk`, `'replace'` для существующего);
 - `proxy.test.js` — прокси: разбор `env`, проверка порта, `probeProxy`, пять состояний `diagnoseProxyStatus`, хвост `proxy.log` с маскировкой секретов, распознавание ошибок запуска, запуск/остановка/перезапуск (только процессы своего профиля), ожидание готовности;
 - `about.test.js` — semver, проверка обновлений GitHub, белый список внешних ссылок, маскировка секретов и домашней папки, текст диагностики;
 - `health.test.js` — диагностика компонентов: версии Claude Code и uv, `pyvenv.cfg`, базовый Python, пакеты `litellm` и `a2a`, устойчивость к сбоям;

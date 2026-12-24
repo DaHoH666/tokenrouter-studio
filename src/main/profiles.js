@@ -349,6 +349,17 @@ function shortcutFileName(modelId, slug, options = {}) {
   return `Claude - ${safeName}.lnk`;
 }
 
+/**
+ * Operation for Electron's `shell.writeShortcutLink`. Its `'replace'` mode
+ * only overwrites an existing shortcut and returns false when the .lnk does
+ * not exist yet (for example on the first installation or after the user
+ * deleted the shortcut, which surfaced as SHORTCUT_FAILED). A missing file is
+ * created with `'create'`; an existing shortcut is replaced in place.
+ */
+function shortcutWriteOperation(exists) {
+  return exists ? 'replace' : 'create';
+}
+
 function buildShortcutPayload({ launchPath, dir, modelId, comSpec, execPath }) {
   if (typeof launchPath !== 'string' || !launchPath || /^[\\/]{2}/.test(launchPath) || /["%\r\n]/.test(launchPath)) return null;
   if (typeof dir !== 'string' || !dir || /^[\\/]{2}/.test(dir) || /["\r\n]/.test(dir)) return null;
@@ -684,6 +695,7 @@ module.exports = {
   buildProfileView,
   applyApiKeyUpdate,
   shortcutFileName,
+  shortcutWriteOperation,
   buildShortcutPayload,
   extractMessageText,
   testModelRequest,

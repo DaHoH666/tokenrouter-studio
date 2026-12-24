@@ -16,6 +16,7 @@ const {
   buildProfileView,
   applyApiKeyUpdate,
   shortcutFileName,
+  shortcutWriteOperation,
   buildShortcutPayload,
   extractMessageText,
   testModelRequest,
@@ -427,6 +428,17 @@ test('shortcut helpers build safe .lnk payloads', () => {
   assert.equal(buildShortcutPayload({ launchPath: '', dir: 'C:\\Profiles\\p', modelId: MODEL }), null);
   assert.equal(buildShortcutPayload({ launchPath, dir: '', modelId: MODEL }), null);
   assert.equal(buildShortcutPayload({ launchPath, dir: 'C:\\Profiles\\p', modelId: '' }), null);
+});
+
+test('shortcutWriteOperation creates a missing .lnk and replaces an existing one', () => {
+  // Electron's shell.writeShortcutLink with 'replace' returns false when the
+  // shortcut does not exist yet (first install or a deleted shortcut), which
+  // surfaced as SHORTCUT_FAILED on "Recreate shortcut". A missing file must be
+  // created with 'create'; an existing (verified) shortcut is replaced in place.
+  assert.equal(shortcutWriteOperation(false), 'create');
+  assert.equal(shortcutWriteOperation(true), 'replace');
+  assert.equal(shortcutWriteOperation(undefined), 'create');
+  assert.equal(shortcutWriteOperation(null), 'create');
 });
 
 test('extractMessageText joins text blocks and rejects payloads without content', () => {
