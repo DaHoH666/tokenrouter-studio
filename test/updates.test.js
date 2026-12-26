@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const { checkForUpdates } = require('../src/main/about');
 const {
   downloadVerifiedUpdate,
@@ -165,6 +165,9 @@ test('update installer script parses as PowerShell, has no executable payload in
   const script = buildUpdateInstallScript({ oldPid: 12345, sourcePath: source, targetPath: target, logPath: log });
   assert.match(script, /Copy-Item -LiteralPath \$source/);
   assert.match(script, /Start-Process -FilePath \$target/);
+  assert.match(script, /if \(\$movedOld -and \(Test-Path -LiteralPath \$backup\)\) \{/);
+  assert.doesNotMatch(script, /\$copied -and \$movedOld/, 'restore must not depend on the copy step having completed');
+  assert.match(script, /if \(\$restoreFailed\) \{ break \}/);
   assert.match(script, /Token Router''s folder/);
   assert.throws(() => buildUpdateInstallScript({ oldPid: 0, sourcePath: source, targetPath: target, logPath: log }), /INVALID_PID/);
   assert.throws(() => buildUpdateInstallScript({ oldPid: 1, sourcePath: target, targetPath: target, logPath: log }), /INVALID_DESTINATION/);
@@ -198,6 +201,76 @@ test('update installer script parses as PowerShell, has no executable payload in
   assert.equal(captured.options.windowsHide, true);
   assert.equal(captured.options.detached, true);
   assert.equal(launchUpdateInstaller({ scriptPath: path.join(dir, 'missing.ps1'), spawnFn: () => ({}) }).ok, false);
+});
+
+test('update installer helper restores the previous EXE when copying the update fails after it was moved', async (t) => {
+  if (process.platform !== 'win32') return;
+  const dir = tempDir(t);
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(appDir);
+  const target = path.join(appDir, 'TokenRouter Studio.exe');
+  const backup = target + '.old';
+  const source = path.join(dir, NAME);
+  const log = path.join(dir, 'update.log');
+  const ready = path.join(dir, 'lock.ready');
+  fs.writeFileSync(target, 'OLD-EXE');
+  fs.writeFileSync(source, 'MZ-NEW-UPDATE');
+  // Only the retry loop is shortened for the test; the rest is the real helper script.
+  const script = buildUpdateInstallScript({ oldPid: 999999, sourcePath: source, targetPath: target, logPath: log })
+    .replace('-lt 80', '-lt 3')
+    .replace('Start-Sleep -Milliseconds 700', 'Start-Sleep -Milliseconds 10')
+    .replace(/Start-Sleep -Milliseconds 500/g, 'Start-Sleep -Milliseconds 20');
+  const scriptPath = path.join(dir, 'helper.ps1');
+  fs.writeFileSync(scriptPath, '\ufeff' + script, 'utf8');
+  // Hold the downloaded update exclusively so Move-Item succeeds but Copy-Item fails.
+  const locker = spawn(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$fs = [System.IO.File]::Open($env:TR_LOCK_FILE, 'Open', 'Read', 'None'); Set-Content -LiteralPath $env:TR_LOCK_READY -Value '1'; Start-Sleep -Seconds 30",
+    ],
+    { env: { ...process.env, TR_LOCK_FILE: source, TR_LOCK_READY: ready }, stdio: 'ignore', windowsHide: true },
+  );
+  const stopLocker = async () => {
+    try {
+      locker.kill();
+    } catch {
+      /* already exited */
+    }
+    await new Promise((resolve) => {
+      if (locker.exitCode !== null || locker.signalCode !== null) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(resolve, 3000);
+      locker.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  };
+  t.after(stopLocker);
+  const deadline = Date.now() + 15000;
+  while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (!fs.existsSync(ready)) {
+    await stopLocker();
+    assert.fail('lock holder must take the update file');
+  }
+  let run;
+  try {
+    run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+  } finally {
+    // Release the lock before tempDir's cleanup hook removes the folder.
+    await stopLocker();
+  }
+  assert.notEqual(run.status, 0, 'helper reports failure when the update cannot be copied');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'OLD-EXE', 'the previous executable stays at its path');
+  assert.equal(fs.existsSync(backup), false, 'the previous executable is not stranded as .old');
 });
 
 test('pruneUpdateDirectory keeps only the current verified installer', (t) => {
