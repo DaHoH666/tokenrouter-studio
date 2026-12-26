@@ -193,7 +193,7 @@ test('symlinked generated file is never overwritten', (t) => {
   assert.equal(state, 'unsafe');
   assert.equal(report.canUpdate, false);
 });
-+
+
 test('a failure while swapping generated files rolls back every replaced file', (t) => {
   const root = tempDir(t);
   const dir = install(root);
