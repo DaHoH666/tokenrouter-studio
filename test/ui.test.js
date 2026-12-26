@@ -14,6 +14,9 @@ const html = read(path.join(RENDERER, 'index.html'));
 const appJs = read(path.join(RENDERER, 'app.js'));
 const greetingJs = read(path.join(RENDERER, 'greeting.js'));
 const glassJs = read(path.join(RENDERER, 'liquid-glass.js'));
+const cacheViewJs = read(path.join(RENDERER, 'cache-view.js'));
+const newyearJs = read(path.join(RENDERER, 'newyear.js'));
+const errorCatalogJs = read(path.join(RENDERER, 'error-catalog.js'));
 const preloadJs = read(path.join(MAIN, 'preload.js'));
 const mainJs = read(path.join(MAIN, 'main.js'));
 
@@ -151,8 +154,10 @@ test('main process confirms destructive actions and restricts launch, shortcut a
   assert.match(mainJs, /isRegularFileInside\(dir, resolved\)/);
 
   // The renderer knows the new error codes.
-  assert.match(appJs, /case 'UNVERIFIED_PROFILE':/);
-  assert.match(appJs, /case 'CANCELLED':/);
+  assert.match(errorCatalogJs, /case 'UNVERIFIED_PROFILE':/);
+  assert.match(errorCatalogJs, /case 'CANCELLED':/);
+  assert.match(errorCatalogJs, /case 'CHECKSUM_MISMATCH':/);
+  assert.match(errorCatalogJs, /case 'MODIFIED_FILES':/);
 });
 
 test('renderer scripts avoid HTML sinks and dynamic code execution', () => {
@@ -160,6 +165,9 @@ test('renderer scripts avoid HTML sinks and dynamic code execution', () => {
     ['app.js', appJs],
     ['greeting.js', greetingJs],
     ['liquid-glass.js', glassJs],
+    ['cache-view.js', cacheViewJs],
+    ['newyear.js', newyearJs],
+    ['error-catalog.js', errorCatalogJs],
   ]) {
     assert.doesNotMatch(source, /\.innerHTML\b/, `${name} must not assign innerHTML`);
     assert.doesNotMatch(source, /\.outerHTML\b/, `${name} must not assign outerHTML`);
@@ -181,8 +189,8 @@ test('index.html keeps strict CSP, local-only scripts and no inline handlers', (
   assert.doesNotMatch(html, /\son[a-z]+\s*=\s*"/i, 'inline event handlers are forbidden');
   assert.doesNotMatch(html, /\sstyle="[^"]*"/, 'inline style attributes are forbidden');
   assert.doesNotMatch(html, /\s(?:src|href)="(?:https?:)?\/\//i, 'external resources are forbidden');
-  assert.doesNotMatch(html, /<script(?![^>]*\bsrc="(?:greeting|liquid-glass|app)\.js")[^>]*>[\s\S]*?<\/script>/);
-  for (const asset of ['greeting.js', 'liquid-glass.js', 'app.js']) {
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc="(?:greeting|liquid-glass|cache-view|newyear|error-catalog|app)\.js")[^>]*>[\s\S]*?<\/script>/);
+  for (const asset of ['greeting.js', 'liquid-glass.js', 'newyear.js', 'error-catalog.js', 'cache-view.js', 'app.js']) {
     assert.match(html, new RegExp(`<script src="${asset.replace('.', '\\.')}"></script>`));
   }
   assert.match(html, /<link rel="stylesheet" href="styles\.css">/);

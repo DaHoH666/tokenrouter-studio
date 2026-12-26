@@ -762,6 +762,58 @@ test('readCacheSummary and cacheStateDir honour LITELLM_CACHE_STATE_DIR', () => 
   assert.equal(summary.hitRate, 0.5);
 });
 
+test('readCacheSummary exposes per-source and per-profile buckets and rejects bad ids', (t) => {
+  const dir = tempDir(t);
+  const idA = 'trp_' + 'a'.repeat(24);
+  const idB = 'trp_' + 'b'.repeat(24);
+  fs.writeFileSync(
+    path.join(dir, 'summary.json'),
+    JSON.stringify({
+      schema: 2,
+      calls: 3,
+      hit: 900,
+      miss: 100,
+      hit_rate: 0.123,
+      updated: '2026-12-26T08:00:00+0300',
+      by_source: {
+        provider: { calls: 1, hit: 800, miss: 0, hit_rate: 1 },
+        estimate: { calls: 2, hit: 100, miss: 100, hit_rate: 0.5 },
+      },
+      by_profile: {
+        [idA]: {
+          calls: 1,
+          hit: 800,
+          miss: 0,
+          updated: '2026-12-26T08:00:00+0300',
+          by_source: { provider: { calls: 1, hit: 800, miss: 0 } },
+        },
+        [idB]: { calls: 2, hit: 100, miss: 100 },
+        '../escape': { calls: 999, hit: 999, miss: 0 },
+        legacy: { calls: 0, hit: 0, miss: 0 },
+      },
+    }),
+  );
+  const summary = readCacheSummary({ stateDir: dir });
+  assert.equal(summary.available, true);
+  assert.equal(summary.hitRate, 0.9, 'rate is derived from token counts, not a stale display field');
+  assert.equal(summary.bySource.provider.hit, 800);
+  assert.equal(summary.bySource.estimate.hitRate, 0.5);
+  assert.equal(summary.byProfile[idA].hitRate, 1);
+  assert.equal(summary.byProfile[idA].bySource.provider.calls, 1);
+  assert.equal(summary.byProfile[idB].bySource.provider.calls, 0);
+  assert.equal(summary.byProfile['../escape'], undefined);
+  assert.equal(summary.byProfile.legacy.calls, 0);
+  assert.equal(Number.isFinite(summary.byProfile[idA].updated), true);
+
+  // A v1 summary remains readable: totals are kept and new breakdowns are empty.
+  fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ calls: 5, hit: 60, miss: 40 }));
+  const legacy = readCacheSummary({ stateDir: dir });
+  assert.equal(legacy.hit, 60);
+  assert.deepEqual(legacy.byProfile, {});
+  assert.equal(legacy.bySource.provider.calls, 0);
+  assert.equal(legacy.bySource.estimate.calls, 0);
+});
+
 test('resolveProfileDir rejects symlinks/junctions in any path component', (t) => {
   const root = tempDir(t);
   const target = path.join(root, 'target');

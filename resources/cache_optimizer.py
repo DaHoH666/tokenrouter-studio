@@ -191,15 +191,72 @@ def _valid_ts(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _read_summary() -> dict:
-    data = _load_json(SUMMARY_FILE, None)
-    if not isinstance(data, dict):
-        data = {}
-    return {
+_SOURCES = ("provider", "estimate")
+_PROFILE_ID_RE = re.compile(r"^trp_[a-f0-9]{24}$")
+_LEGACY_PROFILE = "legacy"
+_MAX_PROFILES = 64
+
+
+def _active_profile_id() -> str:
+    value = os.environ.get("TR_STUDIO_PROFILE_ID", "")
+    return value if isinstance(value, str) and _PROFILE_ID_RE.match(value) else _LEGACY_PROFILE
+
+
+def _empty_bucket() -> dict:
+    return {"calls": 0, "hit": 0, "miss": 0, "hit_rate": 0.0}
+
+
+def _sanitize_bucket(raw: Any) -> dict:
+    data = raw if isinstance(raw, dict) else {}
+    bucket = {
         "calls": _nonneg_int(data.get("calls")),
         "hit": _nonneg_int(data.get("hit")),
         "miss": _nonneg_int(data.get("miss")),
     }
+    total = bucket["hit"] + bucket["miss"]
+    bucket["hit_rate"] = round(bucket["hit"] / total, 4) if total else 0.0
+    updated = data.get("updated")
+    if isinstance(updated, str) and len(updated) <= 40:
+        bucket["updated"] = updated
+    return bucket
+
+
+def _bump_bucket(bucket: dict, hit: int, miss: int, updated: str) -> None:
+    bucket["calls"] = _nonneg_int(bucket.get("calls")) + 1
+    bucket["hit"] = _nonneg_int(bucket.get("hit")) + hit
+    bucket["miss"] = _nonneg_int(bucket.get("miss")) + miss
+    total = bucket["hit"] + bucket["miss"]
+    bucket["hit_rate"] = round(bucket["hit"] / total, 4) if total else 0.0
+    bucket["updated"] = updated
+
+
+def _read_summary() -> dict:
+    """Return the v2 summary, upgrading a v1 file in memory without losing totals."""
+    data = _load_json(SUMMARY_FILE, None)
+    if not isinstance(data, dict):
+        data = {}
+    summary = _sanitize_bucket(data)
+    if isinstance(data.get("updated"), str) and len(data["updated"]) <= 40:
+        summary["updated"] = data["updated"]
+    elif "updated" in summary:
+        summary.pop("updated", None)
+    raw_sources = data.get("by_source") if isinstance(data.get("by_source"), dict) else {}
+    summary["by_source"] = {source: _sanitize_bucket(raw_sources.get(source)) for source in _SOURCES}
+    by_profile: dict[str, dict] = {}
+    raw_profiles = data.get("by_profile") if isinstance(data.get("by_profile"), dict) else {}
+    for profile_id, raw_bucket in list(raw_profiles.items())[:_MAX_PROFILES]:
+        if not isinstance(profile_id, str) or not (
+            profile_id == _LEGACY_PROFILE or _PROFILE_ID_RE.match(profile_id)
+        ):
+            continue
+        entry = _sanitize_bucket(raw_bucket)
+        nested = raw_bucket.get("by_source") if isinstance(raw_bucket, dict) else {}
+        nested = nested if isinstance(nested, dict) else {}
+        entry["by_source"] = {source: _sanitize_bucket(nested.get(source)) for source in _SOURCES}
+        by_profile[profile_id] = entry
+    summary["by_profile"] = by_profile
+    summary["schema"] = 2
+    return summary
 
 
 def _load_last() -> dict:
@@ -433,6 +490,7 @@ class DeepSeekCacheOptimizer(CustomLogger):
             "miss": miss,
             "hit_rate": round(hit / total, 4) if total else 0.0,
             "source": source,
+            "profile": _active_profile_id(),
         }
         try:
             self._record(record, hit, miss)
@@ -450,12 +508,30 @@ class DeepSeekCacheOptimizer(CustomLogger):
                 fh.write(json.dumps(record) + "\n")
             _chmod_best_effort(STATS_FILE, 0o600)
             summary = _read_summary()
-            summary["calls"] += 1
-            summary["hit"] += hit
-            summary["miss"] += miss
-            total_all = summary["hit"] + summary["miss"]
-            summary["hit_rate"] = round(summary["hit"] / total_all, 4) if total_all else 0.0
-            summary["updated"] = record["ts"]
+            updated = record["ts"]
+            source = record.get("source") if record.get("source") in _SOURCES else "provider"
+            profile_id = record.get("profile")
+            if not isinstance(profile_id, str) or not (
+                profile_id == _LEGACY_PROFILE or _PROFILE_ID_RE.match(profile_id)
+            ):
+                profile_id = _LEGACY_PROFILE
+            _bump_bucket(summary, hit, miss, updated)
+            _bump_bucket(summary["by_source"][source], hit, miss, updated)
+            profile = summary["by_profile"].get(profile_id)
+            if profile is None:
+                profile = _empty_bucket()
+                profile["by_source"] = {name: _empty_bucket() for name in _SOURCES}
+            _bump_bucket(profile, hit, miss, updated)
+            _bump_bucket(profile["by_source"][source], hit, miss, updated)
+            summary["by_profile"][profile_id] = profile
+            if len(summary["by_profile"]) > _MAX_PROFILES:
+                oldest = sorted(
+                    (pid for pid in summary["by_profile"] if pid != profile_id),
+                    key=lambda pid: str(summary["by_profile"][pid].get("updated", "")),
+                )[: len(summary["by_profile"]) - _MAX_PROFILES]
+                for pid in oldest:
+                    summary["by_profile"].pop(pid, None)
+            summary["schema"] = 2
             _atomic_write_json(SUMMARY_FILE, summary, indent=2)
             last = _load_last()
             for key, value in self._pending.items():

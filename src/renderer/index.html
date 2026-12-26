@@ -486,13 +486,25 @@
 
         <div class="panel about-panel">
           <p class="panel-title">Обновления</p>
-          <p class="about-note">Приложение проверит последнюю версию на GitHub. Файлы и обновления не скачиваются автоматически — ссылку на релиз вы откроете сами.</p>
+          <p class="about-note">Приложение проверит последнюю версию на GitHub. Автоматически ничего не скачивается: по кнопке можно загрузить файл релиза, приложение сверит его размер и SHA-256 из метаданных GitHub, а затем предложит установить и перезапуститься. Сертификат подписи Windows у релиза отсутствует — проверяется целостность загрузки, а не издатель.</p>
           <div class="about-actions">
             <button type="button" class="btn btn-ghost btn-sm" id="check-updates">
               <span class="btn-label">Проверить обновления</span>
               <span class="spinner" aria-hidden="true"></span>
             </button>
+            <button type="button" class="btn btn-primary btn-sm" id="update-download" hidden>
+              <span class="btn-label">Скачать обновление</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="update-install" hidden>
+              <span class="btn-label">Установить и перезапустить</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
             <button type="button" class="link-btn" id="update-open-release" hidden>Открыть релиз на GitHub</button>
+          </div>
+          <div class="update-progress" id="update-progress-wrap" hidden>
+            <progress id="update-progress" max="100" value="0" aria-label="Загрузка обновления">0%</progress>
+            <span class="update-progress-text" id="update-progress-text" role="status" aria-live="polite"></span>
           </div>
           <p class="state-text" id="update-result" role="status" hidden></p>
         </div>
@@ -626,6 +638,38 @@
     </div>
   </dialog>
 
+  <dialog class="confirm-dialog" id="profile-update-dialog" aria-labelledby="profile-update-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="profile-update-title">Обновить файлы профиля</h2>
+        <p class="confirm-lead" id="profile-update-lead"></p>
+      </div>
+      <p class="confirm-note" id="profile-update-summary"></p>
+      <ul class="confirm-list" id="profile-update-list" aria-label="Файлы, которые будут обновлены"></ul>
+      <div class="notice notice-info" id="profile-update-modified" role="status" hidden>
+        <p id="profile-update-modified-text"></p>
+        <label class="check-row profile-update-consent" for="profile-update-allow">
+          <input type="checkbox" id="profile-update-allow">
+          <span class="check-box" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+          </span>
+          <span class="check-text"><span class="check-label">Заменять изменённые вручную файлы</span><span class="check-hint">Перед заменой их копии сохраняются в папке профиля.</span></span>
+        </label>
+      </div>
+      <p class="confirm-note" id="profile-update-hint">API-ключ, модель, порт и режим подтверждений сохраняются. Перед заменой создаётся временная копия; при ошибке файлы возвращаются обратно.</p>
+      <div class="notice notice-error" id="profile-update-error" role="alert" hidden>
+        <p id="profile-update-error-text"></p>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" id="profile-update-cancel">Отменить</button>
+        <button type="button" class="btn btn-primary" id="profile-update-submit">
+          <span class="btn-label">Обновить файлы</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog class="confirm-dialog" id="profile-delete-dialog" aria-labelledby="profile-delete-title">
     <div class="confirm-body">
       <div class="confirm-head">
@@ -642,6 +686,32 @@
         <button type="button" class="btn btn-danger" id="profile-delete-confirm">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"></path></svg>
           <span class="btn-label">Удалить профиль</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="confirm-dialog health-dialog" id="health-dialog" aria-labelledby="health-title">
+    <div class="confirm-body">
+      <div class="confirm-head">
+        <h2 id="health-title">Проверка профиля</h2>
+        <p class="confirm-lead" id="health-lead">Собираю состояние файлов, компонентов и локального прокси. Проверка ничего не изменяет.</p>
+      </div>
+      <p class="health-meta" id="health-meta" hidden></p>
+      <ul class="confirm-list health-list" id="health-list" aria-label="Результаты проверки профиля"></ul>
+      <div class="notice notice-error" id="health-error" role="alert" hidden>
+        <p id="health-error-text"></p>
+      </div>
+      <p class="state-text" id="health-result" role="status" hidden></p>
+      <div class="confirm-actions health-actions">
+        <button type="button" class="btn btn-ghost" id="health-close">Закрыть</button>
+        <button type="button" class="btn btn-ghost" id="health-export">
+          <span class="btn-label">Экспортировать отчёт</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="btn btn-primary" id="health-recheck">
+          <span class="btn-label">Проверить снова</span>
           <span class="spinner" aria-hidden="true"></span>
         </button>
       </div>
@@ -676,6 +746,9 @@
   <div class="sr-only" role="status" aria-live="polite" id="announcer"></div>
   <script src="greeting.js"></script>
   <script src="liquid-glass.js"></script>
+  <script src="newyear.js"></script>
+  <script src="error-catalog.js"></script>
+  <script src="cache-view.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

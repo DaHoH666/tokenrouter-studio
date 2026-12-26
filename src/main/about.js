@@ -16,6 +16,8 @@ const TRUSTED_HOSTS = new Set(['tokenrouter.com', 'www.tokenrouter.com']);
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const MAX_RELEASE_BODY = 6000;
 const MAX_RESPONSE_CHARS = 300000;
+const MAX_UPDATE_ASSET_BYTES = 512 * 1024 * 1024;
+const UPDATE_ASSET_SHA256_RE = /^sha256:([a-f0-9]{64})$/i;
 
 function parseSemver(value) {
   if (typeof value !== 'string') return null;
@@ -120,6 +122,7 @@ async function checkForUpdates({ fetchImpl, currentVersion, timeoutMs = 10000, o
       url: releaseUrl,
       publishedAt: typeof data.published_at === 'string' ? data.published_at : null,
       notes,
+      asset: selectUpdateAsset(data.assets, latest),
     };
   } catch (err) {
     const name = err && err.name;
@@ -136,6 +139,29 @@ async function checkForUpdates({ fetchImpl, currentVersion, timeoutMs = 10000, o
  * Разрешены только https-ссылки на доверенные хосты TokenRouter и на
  * страницы этого репозитория на github.com (без порта и учётных данных).
  */
+function selectUpdateAsset(assets, version) {
+  if (!Array.isArray(assets) || typeof version !== 'string' || !parseSemver(version)) return null;
+  const expectedName = 'TokenRouter-Studio-' + version + '-win-x64.exe';
+  for (const raw of assets) {
+    if (!raw || typeof raw !== 'object' || raw.name !== expectedName) continue;
+    const size = raw.size;
+    if (!Number.isInteger(size) || size <= 0 || size > MAX_UPDATE_ASSET_BYTES) return null;
+    const digestMatch = typeof raw.digest === 'string' ? UPDATE_ASSET_SHA256_RE.exec(raw.digest) : null;
+    if (!digestMatch) return null;
+    let url;
+    try {
+      url = new URL(raw.browser_download_url);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port !== '' || url.username || url.password) return null;
+    const prefix = '/' + OWNER + '/' + REPO + '/releases/download/';
+    if (!url.pathname.startsWith(prefix) || !url.pathname.endsWith('/' + expectedName)) return null;
+    return { name: expectedName, size, sha256: digestMatch[1].toLowerCase(), url: url.toString() };
+  }
+  return null;
+}
+
 function isAllowedExternalUrl(url, { owner = OWNER, repo = REPO } = {}) {
   if (typeof url !== 'string' || url.length > 2048) return null;
   let parsed;
@@ -250,6 +276,7 @@ module.exports = {
   compareSemver,
   isNewerVersion,
   checkForUpdates,
+  selectUpdateAsset,
   isAllowedExternalUrl,
   maskHome,
   maskSecrets,

@@ -63,3 +63,19 @@ test('cache optimizer writes atomically under a cross-process lock and never rai
   const logBody = source.slice(logStart);
   assert.match(logBody, /except \(OSError, ValueError, TypeError, AttributeError, KeyError\):/);
 });
+
+test('cache optimizer aggregates totals, sources and per-profile buckets without secrets', () => {
+  assert.match(source, /def _read_summary\(\) -> dict:/);
+  assert.match(source, /summary\["by_source"\]/);
+  assert.match(source, /summary\["by_profile"\]/);
+  assert.match(source, /TR_STUDIO_PROFILE_ID/);
+  assert.match(source, /_active_profile_id\(\)/);
+  assert.match(source, /_PROFILE_ID_RE = re\.compile\(r\"\^trp_\[a-f0-9\]\{24\}\$\"\)/);
+  assert.match(source, /_MAX_PROFILES = 64/);
+  const recordStart = source.indexOf('    def _record(self, record: dict, hit: int, miss: int) -> None:');
+  const recordBody = source.slice(recordStart);
+  assert.equal(recordBody.includes('TR_STUDIO_PROFILE_ID='), false, 'no key/env value is persisted in cache records');
+  assert.match(recordBody, /summary\["by_source"\]\[source\]/);
+  assert.match(recordBody, /summary\["by_profile"\]\[profile_id\]/);
+  assert.match(recordBody, /_bump_bucket\(profile\["by_source"\]\[source\]/);
+});

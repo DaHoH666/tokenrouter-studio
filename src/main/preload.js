@@ -47,6 +47,10 @@ contextBridge.exposeInMainWorld('studio', {
   profileCatalog: (dir) => invoke('profiles:catalog', dir),
   rebuildProfile: (payload) => invoke('profiles:rebuild', payload),
   testProfileModel: (dir) => invoke('profiles:testModel', dir),
+  profileUpdatePreview: (dir) => invoke('profiles:updatePreview', dir),
+  profileUpdateFiles: (payload) => invoke('profiles:updateFiles', payload),
+  profileHealth: (dir) => invoke('profiles:health', dir),
+  exportProfileHealth: (dir) => invoke('profiles:exportHealth', dir),
   cacheSummary: () => invoke('cache:summary'),
 
   // Диагностика компонентов
@@ -56,5 +60,19 @@ contextBridge.exposeInMainWorld('studio', {
   // О программе
   getAbout: () => invoke('app:about'),
   checkUpdates: () => invoke('app:checkUpdates'),
+  downloadUpdate: () => invoke('app:downloadUpdate'),
+  installUpdate: () => invoke('app:installUpdate'),
+  onUpdateProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('updates:progress', listener);
+    return () => {
+      try {
+        ipcRenderer.removeListener('updates:progress', listener);
+      } catch {
+        /* ignore */
+      }
+    };
+  },
   getDiagnostics: (clientInfo) => invoke('app:diagnostics', clientInfo),
 });

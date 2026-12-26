@@ -1,7 +1,7 @@
 {
   "name": "tokenrouter-studio",
   "productName": "TokenRouter Studio",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Премиальный установщик моделей TokenRouter для Claude Code",
   "main": "src/main/main.js",
   "author": "DaHoH666",
@@ -13,6 +13,8 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
+    "smoke": "node scripts/smoke-electron.js",
+    "smoke:packaged": "node scripts/smoke-electron.js --packaged",
     "icon": "electron scripts/render-icons.js",
     "dist": "electron-builder --win",
     "pack": "electron-builder --win --dir"

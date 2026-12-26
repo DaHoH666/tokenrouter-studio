@@ -13,6 +13,7 @@ const {
   isValidKeyShape,
   isValidModelId,
 } = require('./tokenrouter');
+const { PROFILE_MANIFEST_NAME } = require('./profileManifest');
 const {
   createInstallPlan,
   writeInstall,
@@ -52,7 +53,17 @@ const {
   stopProfileProxyProcesses,
   startProxy,
   stopProxy,
+  detectLogFailure,
 } = require('./proxy');
+const { inspectProfileTemplates, applyProfileTemplateUpdate } = require('./profileMaintenance');
+const { buildProfileHealthReport, buildHealthArchive } = require('./profileHealth');
+const {
+  downloadVerifiedUpdate,
+  pruneUpdateDirectory,
+  hashFile,
+  writeUpdateInstallScript,
+  launchUpdateInstaller,
+} = require('./updates');
 const {
   readProfileSettings,
   readProfileSecrets,
@@ -65,6 +76,19 @@ const {
   readCacheSummary,
   cacheStateDir,
 } = require('./profiles');
+
+const SMOKE_TEST = process.env.TR_STUDIO_SMOKE === '1';
+if (SMOKE_TEST) {
+  const smokeData = path.join(os.tmpdir(), 'tr-studio-smoke-' + process.pid);
+  app.setPath('userData', smokeData);
+  process.on('exit', () => {
+    try {
+      fs.rmSync(smokeData, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      /* best effort cleanup of the isolated smoke profile */
+    }
+  });
+}
 
 const APP_NAME = 'TokenRouter Studio';
 const APP_DEVELOPER = 'DaHoH666';
@@ -89,6 +113,10 @@ let keyStore = null;
 let installRegistry = null;
 let uninstallInProgress = false;
 let repairInProgress = false;
+let lastUpdateCheck = null;
+let downloadedUpdate = null;
+let updateDownloadInFlight = false;
+let updateInstalling = false;
 const profileBusy = new Set();
 const tokenRouter = createTokenRouterClient({ userAgent: 'TokenRouterStudio/' + app.getVersion() });
 const installedDirs = new Map(); // profileDir -> launchPath
@@ -221,6 +249,31 @@ function requireVerifiedProfile(ctx) {
   if (!ctx.view.dirExists) return { ok: false, error: { code: 'NOT_FOUND' } };
   if (!ctx.verified) return { ok: false, error: { code: 'UNVERIFIED_PROFILE' } };
   return null;
+}
+
+function profileMaintenanceFor(view) {
+  try {
+    const secrets = readProfileSecrets(view.dir, readProfileSettings(view.dir));
+    return inspectProfileTemplates({
+      dir: view.dir,
+      view,
+      secrets,
+      cacheOptimizerSource: view.mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+      appVersion: app.getVersion(),
+    });
+  } catch {
+    return {
+      status: 'unavailable',
+      templateVersion: 0,
+      currentTemplate: null,
+      appVersion: '',
+      canUpdate: false,
+      requiresModifiedConsent: false,
+      counts: { current: 0, outdated: 0, modified: 0, missing: 0, unsafe: 0 },
+      files: [],
+      revision: '',
+    };
+  }
 }
 
 function secretsFor(view) {
@@ -408,6 +461,45 @@ function buildUninstallPlan() {
     readShortcut: readShortcutSafe,
     listFiles: (dir) => fs.readdirSync(dir),
     exists: (target) => fs.existsSync(target),
+  });
+}
+
+async function buildHealthReportForContext(ctx) {
+  const { view } = ctx;
+  const maintenance = profileMaintenanceFor(view);
+  let components = null;
+  try {
+    components = diagnoseComponents({ homeDir: os.homedir() });
+  } catch {
+    components = null;
+  }
+  let proxy = null;
+  let logFailure = '';
+  if (view.mode === 'proxy' && view.port) {
+    try {
+      const secrets = secretsFor(view);
+      proxy = await diagnoseProxyStatus({
+        port: view.port,
+        masterKey: secrets.masterKey || '',
+        profileDir: view.dir,
+      });
+    } catch {
+      proxy = null;
+    }
+    try {
+      const tail = tailLog(view.dir, { maxLines: 120 });
+      logFailure = detectLogFailure(tail.text || '');
+    } catch {
+      logFailure = '';
+    }
+  }
+  return buildProfileHealthReport({
+    appVersion: app.getVersion(),
+    profile: view,
+    maintenance,
+    components,
+    proxy,
+    logFailure,
   });
 }
 
@@ -660,10 +752,27 @@ function createWindow() {
     },
   });
 
+  if (SMOKE_TEST) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try {
+          const result = await mainWindow.webContents.executeJavaScript(
+            '(async () => { const wait = (ms) => new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 40; i += 1) { if (document.getElementById("app-version").textContent.includes("TokenRouter Studio " + ' + JSON.stringify(app.getVersion()) + ')) break; await wait(100); } const info = await window.studio.getInfo(); const profiles = await window.studio.listProfiles(); const about = await window.studio.getAbout(); const ids = ["profile-update-dialog", "health-dialog", "update-download", "update-install"]; document.getElementById("nav-profiles").click(); let card = null; for (let i = 0; i < 30 && !card; i += 1) { card = document.querySelector(".profile-card"); if (!card) await wait(100); } const dir = card ? card.dataset.dir : ""; const preview = dir ? await window.studio.profileUpdatePreview(dir) : null; const health = dir ? await window.studio.profileHealth(dir) : null; let healthUiOk = false; const healthButton = card ? card.querySelector("button[data-action=health]") : null; if (healthButton) healthButton.click(); for (let i = 0; i < 80; i += 1) { const dlg = document.getElementById("health-dialog"); if (dlg && dlg.open && dlg.querySelectorAll(".health-item").length >= 2 && !dlg.textContent.includes("Проверяю…")) { healthUiOk = true; break; } await wait(100); } const healthDialog = document.getElementById("health-dialog"); if (healthDialog && healthDialog.open) document.getElementById("health-close").click(); let updateUiOk = false; let updatedStatus = ""; let updateDebug = ""; const oldCards = Array.from(document.querySelectorAll(".profile-card")); const oldCard = oldCards.find((c) => c.dataset.dir.endsWith("smoke-outdated")); const oldDir = oldCard ? oldCard.dataset.dir : ""; updateDebug = oldCards.length + "|" + oldDir + "|"; if (oldDir) { const before = await window.studio.profileUpdatePreview(oldDir); updateDebug += before && before.ok ? before.report.status + "|" : "ERR|"; } const updateButton = oldCard ? oldCard.querySelector("button[data-action=update]") : null; updateDebug += updateButton ? "btn|" : "nobtn|"; if (updateButton) { updateButton.click(); let dialogReady = false; for (let i = 0; i < 80; i += 1) { const ud = document.getElementById("profile-update-dialog"); if (ud && ud.open && ud.querySelectorAll(".profile-update-item").length >= 1) { dialogReady = true; break; } await wait(100); } updateDebug += dialogReady ? "open|" : "noopen|"; if (dialogReady) { const submitBtn = document.getElementById("profile-update-submit"); updateDebug += submitBtn && !submitBtn.disabled ? "submit|" : "disabled|"; if (submitBtn && !submitBtn.disabled) { submitBtn.click(); for (let i = 0; i < 100; i += 1) { await wait(100); const check = await window.studio.profileUpdatePreview(oldDir); if (check && check.ok && check.report.status === "current") { updatedStatus = check.report.status; const ud = document.getElementById("profile-update-dialog"); if (!ud || !ud.open) updateUiOk = true; break; } } const ud2 = document.getElementById("profile-update-dialog"); updateDebug += ud2 ? (ud2.open ? "stillopen|" : "closed|") : "gone|"; updateDebug += (document.getElementById("profile-update-error-text").textContent || "").slice(0, 120); } } } return { ok: Boolean(info && info.ok && profiles && profiles.ok && about && about.ok && card && preview && preview.ok && preview.report.status === "current" && !preview.planToken && health && health.ok && health.report && health.report.checks.some((c) => c.id === "files" && c.state === "ok") && healthUiOk && updateUiOk), healthUiOk, updateUiOk, updatedStatus, version: info && info.version, screens: document.querySelectorAll("[data-screen]").length, studioMethods: Object.keys(window.studio).length, newControls: ids.every((id) => Boolean(document.getElementById(id))), rendererBound: Array.isArray(profiles && profiles.profiles), nodeExposed: typeof window.require !== "undefined" || typeof window.process !== "undefined", title: document.title, profileCard: Boolean(card), cacheLine: Boolean(card && card.querySelector(".profile-cache")), maintenanceBadge: Boolean(card && card.querySelector(".profile-maintenance")), previewStatus: preview && preview.report ? preview.report.status : "", healthOverall: health && health.report ? health.report.overall : "", healthChecks: health && health.report ? health.report.checks.length : 0 }; })()',
+            true,
+          );
+          process.stdout.write('\n__TR_STUDIO_SMOKE__' + JSON.stringify(result) + '\n');
+          app.exit(result && result.ok && !result.nodeExposed ? 0 : 1);
+        } catch (error) {
+          process.stderr.write('SMOKE_EXCEPTION ' + String(error && error.message ? error.message : error) + '\\n');
+          app.exit(1);
+        }
+      }, 500);
+    });
+  }
   mainWindow.loadFile(INDEX_FILE);
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
+    if (!SMOKE_TEST) mainWindow.show();
   });
 
   mainWindow.on('closed', () => {
@@ -799,6 +908,7 @@ function registerIpc() {
       masterKey: 'sk-0123456789abcdef0123456789abcdef0123456789abcdef',
       bypassPermissions: Boolean(payload && payload.bypassPermissions === true),
       cacheOptimizerSource: mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+      appVersion: app.getVersion(),
     });
     return {
       ok: true,
@@ -845,6 +955,7 @@ function registerIpc() {
         slug,
         bypassPermissions,
         cacheOptimizerSource: mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+        appVersion: app.getVersion(),
         port: mode === 'proxy' ? await chooseProxyPort(modelId) : undefined,
       });
       const profileDir = path.join(baseDir, plan.slug);
@@ -1002,17 +1113,27 @@ function registerIpc() {
   // -------------------------------------------------------------------------
 
   handle('profiles:list', () => {
-    const profiles = registryInstalls()
-      .filter((entry) => entry && typeof entry.dir === 'string' && entry.dir)
-      .map((entry) => buildProfileView(entry, {}))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru'));
     let cache = { available: false };
     try {
       cache = readCacheSummary({});
     } catch {
       cache = { available: false };
     }
-    return { ok: true, profiles, cache, profileRoot: profileRootDir(), cacheDir: cacheStateDir({}) };
+    const rawProfiles = registryInstalls()
+      .filter((entry) => entry && typeof entry.dir === 'string' && entry.dir)
+      .map((entry) => buildProfileView(entry, {}))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru'));
+    const profiles = rawProfiles.map((view) => {
+      const maintenance = view.dirExists ? profileMaintenanceFor(view) : { status: 'unavailable', canUpdate: false };
+      const profileCache =
+        view.profileId && cache.available && cache.byProfile && cache.byProfile[view.profileId]
+          ? { available: true, ...cache.byProfile[view.profileId] }
+          : { available: false };
+      return { ...view, maintenance, cache: profileCache };
+    });
+    const overview = { ...cache };
+    delete overview.byProfile;
+    return { ok: true, profiles, cache: overview, profileRoot: profileRootDir(), cacheDir: cacheStateDir({}) };
   });
 
   handle('profiles:launch', async (_event, rawDir) => {
@@ -1306,7 +1427,14 @@ function registerIpc() {
       const outcome = applyApiKeyUpdate({
         profileDir: view.dir,
         apiKey,
-        meta: { modelId: view.modelId, mode: view.mode, slug: view.slug, bypassPermissions: view.bypassPermissions, port: view.port },
+        meta: {
+          modelId: view.modelId,
+          mode: view.mode,
+          slug: view.slug,
+          bypassPermissions: view.bypassPermissions,
+          port: view.port,
+          appVersion: app.getVersion(),
+        },
         cacheOptimizerSource: view.mode === 'proxy' ? readCacheOptimizerSource() : undefined,
       });
       return {
@@ -1339,6 +1467,145 @@ function registerIpc() {
         ok: false,
         error: { code: error && error.code ? error.code : 'UNKNOWN', status: error && error.status },
       };
+    }
+  });
+
+  handle('profiles:health', async (_event, rawDir) => {
+    const ctx = profileContext(rawDir);
+    if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
+    try {
+      const report = await buildHealthReportForContext(ctx);
+      return { ok: true, report };
+    } catch {
+      return { ok: false, error: { code: 'HEALTH_FAILED' } };
+    }
+  });
+
+  handle('profiles:exportHealth', async (_event, rawDir) => {
+    const ctx = profileContext(rawDir);
+    if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
+    try {
+      const report = await buildHealthReportForContext(ctx);
+      const diagnosis = diagnoseComponents({ homeDir: os.homedir() });
+      const diagnosticsText = buildDiagnostics({
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        osRelease: os.type() + ' ' + os.release(),
+        arch: process.arch,
+        electronVersion: process.versions.electron || '',
+        chromeVersion: process.versions.chrome || '',
+        nodeVersion: process.versions.node || '',
+        isPackaged: app.isPackaged,
+        components: diagnosis,
+        profileRoot: profileRootDir(),
+        profileCount: registryInstalls().length,
+        homeDir: os.homedir(),
+      });
+      const proxyLog = ctx.view.mode === 'proxy' ? tailLog(ctx.view.dir, { maxLines: 200 }).text || '' : '';
+      const archive = buildHealthArchive({ report, diagnosticsText, proxyLog });
+      const stamp = report.generatedAt.replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+      const safeSlug = String(ctx.view.slug || 'profile').replace(/[^a-z0-9-]/gi, '') || 'profile';
+      const options = {
+        title: 'Сохранить отчёт о здоровье профиля',
+        defaultPath: path.join(app.getPath('documents'), 'TokenRouter-Studio-' + safeSlug + '-' + stamp + '.zip'),
+        filters: [{ name: 'ZIP-архив с отчётом', extensions: ['zip'] }],
+      };
+      const picked =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showSaveDialog(mainWindow, options)
+          : await dialog.showSaveDialog(options);
+      if (!picked || picked.canceled || typeof picked.filePath !== 'string' || !picked.filePath) {
+        return { ok: true, canceled: true };
+      }
+      await fs.promises.writeFile(picked.filePath, archive, { mode: 0o600 });
+      return { ok: true, canceled: false, path: picked.filePath, bytes: archive.length };
+    } catch {
+      return { ok: false, error: { code: 'EXPORT_FAILED' } };
+    }
+  });
+
+  handle('profiles:updatePreview', (_event, rawDir) => {
+    const ctx = profileContext(rawDir);
+    if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
+    const key = normKey(ctx.view.dir);
+    if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
+    const report = profileMaintenanceFor(ctx.view);
+    if (!report.canUpdate || !report.revision) return { ok: true, report, planToken: '' };
+    const planToken = issuePlanToken('profile-update:' + key, report.revision);
+    return { ok: true, report, planToken };
+  });
+
+  handle('profiles:updateFiles', async (_event, payload) => {
+    const data = payload || {};
+    if (data.confirm !== true) return { ok: false, error: { code: 'CONFIRMATION_REQUIRED' } };
+    const ctx = profileContext(data.dir);
+    if (!ctx) return { ok: false, error: { code: 'INVALID_PROFILE' } };
+    const bad = requireVerifiedProfile(ctx);
+    if (bad) return bad;
+    const key = normKey(ctx.view.dir);
+    if (profileBusy.has(key)) return { ok: false, error: { code: 'BUSY' } };
+    profileBusy.add(key);
+    try {
+      const report = profileMaintenanceFor(ctx.view);
+      const scope = 'profile-update:' + key;
+      const tokenCheck = verifyPlanToken(scope, data, report.revision || '');
+      if (!tokenCheck.ok || !report.canUpdate) return { ok: false, error: { code: 'PLAN_CHANGED' } };
+      if (report.requiresModifiedConsent && data.allowModified !== true) {
+        return { ok: false, error: { code: 'MODIFIED_FILES' } };
+      }
+      const secrets = secretsFor(ctx.view);
+      if (!isValidKeyShape(secrets.apiKey)) return { ok: false, error: { code: 'KEY_MISSING' } };
+      const touchesRuntime =
+        ctx.view.mode === 'proxy' &&
+        report.files.some(
+          (file) =>
+            file.state !== 'current' &&
+            ['config.yaml', 'env', 'proxy.cmd', 'proxy.sh', 'cache_optimizer.py'].includes(file.name),
+        );
+      let proxyStopped = false;
+      if (touchesRuntime && process.platform === 'win32') {
+        try {
+          const stopTree = await stopProfileProxyProcesses(ctx.view.dir);
+          const stopWait = ctx.view.port ? await stopProxy({ port: ctx.view.port }) : { ok: true, stopped: true };
+          proxyStopped = Boolean(stopTree && stopTree.stopped && stopWait && stopWait.stopped);
+        } catch {
+          proxyStopped = false;
+        }
+      }
+      const outcome = applyProfileTemplateUpdate({
+        dir: ctx.view.dir,
+        view: ctx.view,
+        secrets,
+        revision: report.revision,
+        cacheOptimizerSource: ctx.view.mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+        appVersion: app.getVersion(),
+        allowModified: data.allowModified === true,
+      });
+      planTokens.delete(scope);
+      const changed = Array.isArray(outcome.changed) ? outcome.changed : [];
+      return {
+        ok: true,
+        alreadyCurrent: Boolean(outcome.alreadyCurrent),
+        changed: changed.filter((name) => name !== PROFILE_MANIFEST_NAME),
+        manifestUpdated: changed.includes(PROFILE_MANIFEST_NAME),
+        backupDir: typeof outcome.backupDir === 'string' ? outcome.backupDir : '',
+        proxyStopped,
+        templateVersion: outcome.templateVersion,
+      };
+    } catch (error) {
+      if (SMOKE_TEST) process.stderr.write('UPDATE_FILES_ERROR ' + String(error && error.stack ? error.stack : error) + '\n');
+      return {
+        ok: false,
+        error: { code: error && /^[A-Z_]+$/.test(String(error.message)) ? error.message : 'UPDATE_FAILED' },
+      };
+    } finally {
+      profileBusy.delete(key);
     }
   });
 
@@ -1376,6 +1643,7 @@ function registerIpc() {
         slug,
         bypassPermissions: view.bypassPermissions === true,
         cacheOptimizerSource: mode === 'proxy' ? readCacheOptimizerSource() : undefined,
+        appVersion: app.getVersion(),
         port: mode === 'proxy' ? await chooseProxyPort(modelId) : undefined,
       });
       const newDir = path.join(parentDir, plan.slug);
@@ -1618,9 +1886,131 @@ function registerIpc() {
 
   handle('app:checkUpdates', async () => {
     try {
-      return await checkForUpdates({ fetchImpl: globalThis.fetch, currentVersion: app.getVersion() });
+      const result = await checkForUpdates({ fetchImpl: globalThis.fetch, currentVersion: app.getVersion() });
+      lastUpdateCheck = result && result.ok ? result : null;
+      return result;
     } catch {
+      lastUpdateCheck = null;
       return { ok: false, error: 'Не удалось проверить обновления' };
+    }
+  });
+
+  function sendUpdateProgress(event, payload) {
+    try {
+      if (event && event.sender && !event.sender.isDestroyed()) event.sender.send('updates:progress', payload);
+    } catch {
+      /* окно могло закрыться во время загрузки */
+    }
+  }
+
+  handle('app:downloadUpdate', async (event) => {
+    if (process.platform !== 'win32') return { ok: false, error: { code: 'UNSUPPORTED' } };
+    if (updateDownloadInFlight || updateInstalling) return { ok: false, error: { code: 'BUSY' } };
+    const offer = lastUpdateCheck;
+    if (!offer || !offer.hasUpdate || !offer.asset) return { ok: false, error: { code: 'NO_UPDATE' } };
+    const asset = offer.asset;
+    updateDownloadInFlight = true;
+    try {
+      const updatesDir = path.join(app.getPath('userData'), 'updates');
+      const result = await downloadVerifiedUpdate({
+        url: asset.url,
+        expectedSha256: asset.sha256,
+        expectedSize: asset.size,
+        destinationDir: updatesDir,
+        fileName: asset.name,
+        fetchImpl: globalThis.fetch,
+        userAgent: 'TokenRouterStudio/' + app.getVersion(),
+        onProgress: (progress) => sendUpdateProgress(event, progress),
+      });
+      downloadedUpdate = {
+        version: offer.latest,
+        name: asset.name,
+        path: result.path,
+        sha256: result.sha256,
+        size: result.size,
+      };
+      try {
+        pruneUpdateDirectory(updatesDir, asset.name);
+      } catch {
+        /* старая загрузка не должна ломать только что проверенную */
+      }
+      return {
+        ok: true,
+        version: offer.latest,
+        fileName: asset.name,
+        size: result.size,
+        sha256: result.sha256,
+        canInstall: app.isPackaged && process.platform === 'win32',
+      };
+    } catch (error) {
+      const code = error && /^[A-Z_]+$/.test(String(error.code || error.message)) ? String(error.code || error.message) : 'UPDATE_DOWNLOAD_FAILED';
+      return { ok: false, error: { code } };
+    } finally {
+      updateDownloadInFlight = false;
+    }
+  });
+
+  handle('app:installUpdate', async () => {
+    if (process.platform !== 'win32') return { ok: false, error: { code: 'UNSUPPORTED' } };
+    if (!app.isPackaged) return { ok: false, error: { code: 'NOT_PACKAGED' } };
+    if (updateDownloadInFlight || updateInstalling) return { ok: false, error: { code: 'BUSY' } };
+    const ready = downloadedUpdate;
+    if (!ready) return { ok: false, error: { code: 'NO_UPDATE' } };
+    try {
+      const updatesDir = path.resolve(app.getPath('userData'), 'updates');
+      const source = path.resolve(ready.path);
+      if (path.dirname(source) !== updatesDir || path.basename(source) !== ready.name || !fs.existsSync(source)) {
+        return { ok: false, error: { code: 'NOT_FOUND' } };
+      }
+      const actual = await hashFile(source);
+      if (actual.sha256 !== ready.sha256 || actual.size !== ready.size) {
+        try {
+          fs.rmSync(source, { force: true });
+        } catch {
+          /* повреждённый файл всё равно нельзя запускать */
+        }
+        downloadedUpdate = null;
+        return { ok: false, error: { code: 'CHECKSUM_MISMATCH' } };
+      }
+      const targetSource = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+      const target = path.resolve(String(targetSource || ''));
+      let targetStat = null;
+      try {
+        targetStat = fs.lstatSync(target);
+      } catch {
+        targetStat = null;
+      }
+      if (
+        !targetStat ||
+        !targetStat.isFile() ||
+        targetStat.isSymbolicLink() ||
+        path.extname(target).toLowerCase() !== '.exe' ||
+        source.toLowerCase() === target.toLowerCase()
+      ) {
+        return { ok: false, error: { code: 'INVALID_DESTINATION' } };
+      }
+      const scriptPath = writeUpdateInstallScript({
+        oldPid: process.pid,
+        sourcePath: source,
+        targetPath: target,
+        logPath: path.join(app.getPath('userData'), 'update.log'),
+        scriptDir: updatesDir,
+      });
+      const launched = launchUpdateInstaller({ scriptPath, env: process.env });
+      if (!launched.ok) {
+        try {
+          fs.rmSync(scriptPath, { force: true });
+        } catch {
+          /* ignore */
+        }
+        return { ok: false, error: { code: 'SPAWN_FAILED' } };
+      }
+      updateInstalling = true;
+      setTimeout(() => app.quit(), 900);
+      return { ok: true, restarting: true, version: ready.version };
+    } catch (error) {
+      const code = error && /^[A-Z_]+$/.test(String(error.code || error.message)) ? String(error.code || error.message) : 'UPDATE_INSTALL_FAILED';
+      return { ok: false, error: { code } };
     }
   });
 
@@ -1821,6 +2211,67 @@ if (!gotLock) {
     keyStore = createKeyStore({ userDataDir: app.getPath('userData'), safeStorage });
     installRegistry = createInstallRegistry({ userDataDir: app.getPath('userData') });
     allowedRoots.add(profileRootDir());
+    if (SMOKE_TEST) {
+      try {
+        const fixtureRoot = path.join(app.getPath('userData'), 'profiles');
+        allowedRoots.add(fixtureRoot);
+        const fixtureModel = 'deepseek/smoke-fixture';
+        const fixtureKey = 'sk-smoke-fixture-0123456789abcdef01234567';
+        const plan = createInstallPlan({
+          modelId: fixtureModel,
+          apiKey: fixtureKey,
+          mode: 'proxy',
+          masterKey: deriveMasterKey(fixtureKey, fixtureModel),
+          slug: 'smoke-fixture',
+          port: 4898,
+          bypassPermissions: false,
+          cacheOptimizerSource: readCacheOptimizerSource(),
+          appVersion: app.getVersion(),
+        });
+        const written = writeInstall(path.join(fixtureRoot, plan.slug), plan, { allowedRoot: fixtureRoot });
+        installRegistry.addInstall({
+          dir: written.dir,
+          launchPath: buildLaunchCommand(written.dir, plan.slug, 'proxy'),
+          modelId: fixtureModel,
+          shortcutPath: '',
+          mode: 'proxy',
+          port: 4898,
+          slug: plan.slug,
+        });
+        // A second fixture has one untouched generated file from an older template.
+        const oldModel = 'deepseek/smoke-outdated';
+        const oldPlan = createInstallPlan({
+          modelId: oldModel,
+          apiKey: fixtureKey,
+          mode: 'proxy',
+          masterKey: deriveMasterKey(fixtureKey, oldModel),
+          slug: 'smoke-outdated',
+          port: 4899,
+          bypassPermissions: false,
+          cacheOptimizerSource: readCacheOptimizerSource(),
+          appVersion: app.getVersion(),
+        });
+        const oldWritten = writeInstall(path.join(fixtureRoot, oldPlan.slug), oldPlan, { allowedRoot: fixtureRoot });
+        const oldReadme = '# README from an older template\n';
+        fs.writeFileSync(path.join(oldWritten.dir, 'README.txt'), oldReadme, 'utf8');
+        const oldManifestPath = path.join(oldWritten.dir, PROFILE_MANIFEST_NAME);
+        const oldManifest = JSON.parse(fs.readFileSync(oldManifestPath, 'utf8'));
+        oldManifest.templateVersion = 1;
+        oldManifest.files['README.txt'] = crypto.createHash('sha256').update(oldReadme, 'utf8').digest('hex');
+        fs.writeFileSync(oldManifestPath, JSON.stringify(oldManifest, null, 2) + '\n', 'utf8');
+        installRegistry.addInstall({
+          dir: oldWritten.dir,
+          launchPath: buildLaunchCommand(oldWritten.dir, oldPlan.slug, 'proxy'),
+          modelId: oldModel,
+          shortcutPath: '',
+          mode: 'proxy',
+          port: 4899,
+          slug: oldPlan.slug,
+        });
+      } catch (error) {
+        process.stderr.write('SMOKE_FIXTURE_FAILED ' + String(error && error.message ? error.message : error) + '\n');
+      }
+    }
 
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       callback({

@@ -22,6 +22,11 @@ const {
 const { isVerifiedProfileDir } = require('./uninstaller');
 const { parseEnvText, verifyProfileProxyOwner } = require('./proxy');
 const { maskSecrets } = require('./about');
+const {
+  PROFILE_MANIFEST_NAME,
+  parseManifestText,
+  updateManifestDigests,
+} = require('./profileManifest');
 
 const MAX_TEST_RESPONSE_BYTES = 200000;
 const MAX_CACHE_SUMMARY_BYTES = 256 * 1024;
@@ -200,10 +205,23 @@ function buildProfileView(entry, options = {}) {
   const launchPath = dir && slug ? path.resolve(buildLaunchCommand(dir, slug, mode || 'direct')) : '';
   const shortcutPath = entry && typeof entry.shortcutPath === 'string' ? entry.shortcutPath : '';
   const dirExists = safeExists(dir);
+  let profileId = '';
+  if (mode === 'proxy' && dirExists) {
+    try {
+      const read = typeof readFileSync === 'function' ? readFileSync : fs.readFileSync;
+      const values = parseEnvText(String(read(path.join(dir, 'env'), 'utf8')));
+      if (typeof values.TR_STUDIO_PROFILE_ID === 'string' && /^trp_[a-f0-9]{24}$/.test(values.TR_STUDIO_PROFILE_ID)) {
+        profileId = values.TR_STUDIO_PROFILE_ID;
+      }
+    } catch {
+      profileId = '';
+    }
+  }
   return {
     dir,
     slug,
     modelId,
+    profileId,
     displayName: modelId ? friendlyName(modelId) : path.basename(dir) || 'Профиль',
     mode,
     port,
@@ -268,6 +286,7 @@ function applyApiKeyUpdate(options = {}) {
     bypassPermissions: meta.bypassPermissions === true,
     cacheOptimizerSource: mode === 'proxy' ? cacheOptimizerSource : undefined,
     port: explicitPort,
+    appVersion: meta.appVersion,
   });
   if (meta.slug && meta.slug !== plan.slug) throw new Error('INVALID_PROFILE');
   let profileStat;
@@ -299,6 +318,26 @@ function applyApiKeyUpdate(options = {}) {
     writes.push({ name: file.name, target: path.join(dir, file.name), content: file.content });
   }
   if (writes.length !== (mode === 'proxy' ? 2 : 1)) throw new Error('WRITE_FAILED');
+
+  // Keep the versioned manifest honest after a key rotation. Only profiles that
+  // already have a valid manifest are updated: a legacy or damaged profile must
+  // not acquire a manifest claiming its older generated files are current.
+  try {
+    const manifestPath = path.join(dir, PROFILE_MANIFEST_NAME);
+    const manifestStat = fs.lstatSync(manifestPath);
+    if (manifestStat.isFile() && !manifestStat.isSymbolicLink()) {
+      const oldManifest = parseManifestText(fs.readFileSync(manifestPath, 'utf8'));
+      if (oldManifest) {
+        writes.push({
+          name: PROFILE_MANIFEST_NAME,
+          target: manifestPath,
+          content: updateManifestDigests(oldManifest, writes),
+        });
+      }
+    }
+  } catch {
+    /* no manifest or unreadable: key update itself must still work */
+  }
 
   // Snapshot the files we are about to replace so a failed second write
   // (settings written, env failed) restores the previous working profile.
@@ -334,7 +373,7 @@ function applyApiKeyUpdate(options = {}) {
     mode,
     port: plan.proxyPort || 0,
     masterKeyChanged: mode === 'proxy' ? oldMasterKey !== masterKey : false,
-    files: written.map((item) => item.name),
+    files: written.filter((item) => item.name !== PROFILE_MANIFEST_NAME).map((item) => item.name),
   };
 }
 
@@ -663,20 +702,47 @@ function readCacheSummary(options = {}) {
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { available: false };
   const toCount = (value) => (Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
-  const calls = toCount(data.calls);
-  const hit = toCount(data.hit);
-  const miss = toCount(data.miss);
-  let hitRate = Number.isFinite(data.hit_rate) ? data.hit_rate : calls > 0 ? hit / calls : 0;
-  if (!Number.isFinite(hitRate) || hitRate < 0) hitRate = 0;
-  if (hitRate > 1) hitRate = 1;
-  return {
-    available: true,
-    calls,
-    hit,
-    miss,
-    hitRate,
-    updated: parseCacheUpdated(data.updated),
+  const readBucket = (raw) => {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const calls = toCount(source.calls);
+    const hit = toCount(source.hit);
+    const miss = toCount(source.miss);
+    const total = hit + miss;
+    // Legacy summaries sometimes stored only `hit` plus a precomputed hit_rate.
+    let hitRate =
+      !Number.isFinite(source.miss) && Number.isFinite(source.hit_rate)
+        ? source.hit_rate
+        : total > 0
+          ? hit / total
+          : Number.isFinite(source.hit_rate)
+            ? source.hit_rate
+            : 0;
+    if (!Number.isFinite(hitRate) || hitRate < 0) hitRate = 0;
+    if (hitRate > 1) hitRate = 1;
+    return { calls, hit, miss, hitRate, updated: parseCacheUpdated(source.updated) };
   };
+  const readSources = (raw) => {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+      provider: readBucket(source.provider),
+      estimate: readBucket(source.estimate),
+    };
+  };
+  const summary = readBucket(data);
+  summary.available = true;
+  summary.bySource = readSources(data.by_source);
+  summary.byProfile = {};
+  if (data.by_profile && typeof data.by_profile === 'object' && !Array.isArray(data.by_profile)) {
+    for (const id of Object.keys(data.by_profile).slice(0, 64)) {
+      if (id !== 'legacy' && !/^trp_[a-f0-9]{24}$/.test(id)) continue;
+      const raw = data.by_profile[id];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const entry = readBucket(raw);
+      entry.bySource = readSources(raw.by_source);
+      summary.byProfile[id] = entry;
+    }
+  }
+  return summary;
 }
 
 function cacheStateDir(options = {}) {

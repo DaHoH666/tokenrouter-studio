@@ -13,6 +13,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isValidKeyShape, isValidModelId } = require('./tokenrouter');
 const { isVerifiedProfileDir } = require('./uninstaller');
+const {
+  PROFILE_MANIFEST_NAME,
+  PROFILE_FORMAT_VERSION,
+  PROFILE_TEMPLATE_VERSION,
+  buildProfileManifest,
+} = require('./profileManifest');
 
 const MASTER_KEY_PATTERN = /^sk-[a-f0-9]{24,128}$/;
 const MODES = ['direct', 'proxy'];
@@ -212,14 +218,21 @@ function buildSettings({ modelId, apiKey, mode, bypassPermissions, port }) {
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
-function buildEnvFile({ apiKey, masterKey }) {
+function profileIdFor(modelId, slug) {
+  return 'trp_' + crypto.createHash('sha256').update(`${modelId}\n${slug}`, 'utf8').digest('hex').slice(0, 24);
+}
+
+function buildEnvFile({ apiKey, masterKey, profileId }) {
+  const id = typeof profileId === 'string' && /^trp_[a-f0-9]{24}$/.test(profileId) ? profileId : '';
   return [
     '# TokenRouter Studio — ключи локального профиля.',
-    '# Не передавайте эту папку третьим лицам и не выкладывайте в git.',
+    '# Не передавайте эту папку третьим лицам и не выкладывайте её в git.',
     '# Ключ TokenRouter (api.tokenrouter.com -> API Keys)',
     `TOKENROUTER_API_KEY=${apiKey}`,
     '# Локальный мастер-ключ прокси (сгенерирован автоматически)',
     `LITELLM_MASTER_KEY=${masterKey}`,
+    '# Несекретный идентификатор профиля для раздельной статистики кэша',
+    `TR_STUDIO_PROFILE_ID=${id || 'legacy'}`,
     '',
   ].join('\n');
 }
@@ -642,7 +655,7 @@ function validateInputs({ modelId, apiKey, mode, masterKey }) {
 }
 
 function createInstallPlan(options) {
-  const { modelId, apiKey, mode, masterKey, cacheOptimizerSource } = options || {};
+  const { modelId, apiKey, mode, masterKey, cacheOptimizerSource, appVersion } = options || {};
   const bypassPermissions = Boolean(options && options.bypassPermissions === true);
   validateInputs({ modelId, apiKey, mode, masterKey });
 
@@ -684,7 +697,12 @@ function createInstallPlan(options) {
     files.push({ name: `launch-${slug}.sh`, content: buildDirectLaunchSh({ slug, displayName }), description: 'Лаунчер для Linux и macOS', sensitive: false });
   } else {
     files.push({ name: 'config.yaml', content: buildProxyConfig(modelId, port), description: 'Конфигурация моделей для LiteLLM', sensitive: false });
-    files.push({ name: 'env', content: buildEnvFile({ apiKey, masterKey }), description: 'Ключи TokenRouter и локального прокси', sensitive: true });
+    files.push({
+      name: 'env',
+      content: buildEnvFile({ apiKey, masterKey, profileId: profileIdFor(modelId, slug) }),
+      description: 'Ключи TokenRouter и локального прокси',
+      sensitive: true,
+    });
     files.push({ name: 'proxy.cmd', content: buildProxyCmd(port), description: 'Запуск LiteLLM-прокси для Windows', sensitive: false });
     files.push({ name: 'proxy.sh', content: buildProxySh(port), description: 'Запуск LiteLLM-прокси для Linux и macOS', sensitive: false });
     files.push({ name: `launch-${slug}.cmd`, content: buildProxyLaunchCmd({ slug, displayName, port }), description: 'Лаунчер для Windows (поднимает прокси)', sensitive: false });
@@ -694,10 +712,25 @@ function createInstallPlan(options) {
     }
   }
 
-  return { slug, displayName, modelId, mode, proxyPort: port, files };
+  files.push({
+    name: PROFILE_MANIFEST_NAME,
+    content: buildProfileManifest(files, { appVersion }),
+    description: 'Версия шаблонов и контрольные суммы файлов профиля',
+    sensitive: false,
+  });
+  return {
+    slug,
+    displayName,
+    modelId,
+    mode,
+    proxyPort: port,
+    profileFormatVersion: PROFILE_FORMAT_VERSION,
+    templateVersion: PROFILE_TEMPLATE_VERSION,
+    files,
+  };
 }
 
-const GENERATED_PROFILE_FILES = ['README.txt', 'config.yaml', 'env', 'proxy.cmd', 'proxy.sh', 'cache_optimizer.py'];
+const GENERATED_PROFILE_FILES = [PROFILE_MANIFEST_NAME, 'README.txt', 'config.yaml', 'env', 'proxy.cmd', 'proxy.sh', 'cache_optimizer.py'];
 
 function writeInstall(profileDir, plan, options = {}) {
   const root = path.resolve(profileDir);
@@ -896,6 +929,7 @@ module.exports = {
   PROXY_PORT_MAX,
   proxyPortFor,
   deriveMasterKey,
+  profileIdFor,
   friendlyName,
   sanitizeSlug,
   slugWithHash,
@@ -913,4 +947,7 @@ module.exports = {
   fileMode,
   buildLaunchCommand,
   validateInputs,
+  PROFILE_MANIFEST_NAME,
+  PROFILE_FORMAT_VERSION,
+  PROFILE_TEMPLATE_VERSION,
 };

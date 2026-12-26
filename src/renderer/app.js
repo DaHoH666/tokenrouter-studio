@@ -2,6 +2,7 @@
 
 (() => {
   const studio = window.studio;
+  const cacheView = window.StudioCacheView;
   const $ = (id) => document.getElementById(id);
 
   const KEY_PATTERN = /^[A-Za-z0-9._\-]{8,256}$/;
@@ -33,6 +34,16 @@
   };
   const TEST_MODEL_WARNING =
     'Отправит один короткий запрос (до 16 токенов). Для платных моделей это спишет минимальную сумму.';
+
+  function maintenanceBadgeFor(maintenance) {
+    const status = maintenance && maintenance.status;
+    if (status === 'current') return { className: 'badge-ok', label: 'Файлы актуальны' };
+    if (status === 'outdated') return { className: 'badge-warn', label: 'Доступно обновление файлов' };
+    if (status === 'modified') return { className: 'badge-warn', label: 'Файлы изменены вручную' };
+    if (status === 'legacy') return { className: '', label: 'Профиль старого формата' };
+    if (status === 'invalid' || status === 'unsafe') return { className: 'badge-warn', label: 'Файлы требуют пересборки' };
+    return null;
+  }
 
   const state = {
     info: null,
@@ -90,10 +101,15 @@
     rebuildTrigger: null,
     profileDelete: { dir: '', name: '', busy: false, plan: null, token: '' },
     profileDeleteTrigger: null,
+    profileUpdate: { dir: '', busy: false, report: null, planToken: '', trigger: null },
+    profileHealth: { open: false, busy: false, exporting: false, report: null, dir: '', name: '', trigger: null },
     components: { open: false, busy: '', diagnosis: null, trigger: null },
     about: null,
     updateCheck: null,
     updateChecking: false,
+    updateDownloaded: null,
+    updateDownloading: false,
+    updateInstalling: false,
     diagnosticsCopying: false,
   };
 
@@ -219,6 +235,29 @@
     profileDeleteErrorText: $('profile-delete-error-text'),
     profileDeleteCancel: $('profile-delete-cancel'),
     profileDeleteConfirm: $('profile-delete-confirm'),
+    profileUpdateDialog: $('profile-update-dialog'),
+    profileUpdateLead: $('profile-update-lead'),
+    profileUpdateSummary: $('profile-update-summary'),
+    profileUpdateList: $('profile-update-list'),
+    profileUpdateModified: $('profile-update-modified'),
+    profileUpdateModifiedText: $('profile-update-modified-text'),
+    profileUpdateAllow: $('profile-update-allow'),
+    profileUpdateHint: $('profile-update-hint'),
+    profileUpdateError: $('profile-update-error'),
+    profileUpdateErrorText: $('profile-update-error-text'),
+    profileUpdateCancel: $('profile-update-cancel'),
+    profileUpdateSubmit: $('profile-update-submit'),
+    healthDialog: $('health-dialog'),
+    healthTitle: $('health-title'),
+    healthLead: $('health-lead'),
+    healthList: $('health-list'),
+    healthMeta: $('health-meta'),
+    healthError: $('health-error'),
+    healthErrorText: $('health-error-text'),
+    healthClose: $('health-close'),
+    healthRecheck: $('health-recheck'),
+    healthExport: $('health-export'),
+    healthResult: $('health-result'),
     componentsDialog: $('components-dialog'),
     componentsList: $('components-list'),
     componentsProgress: $('components-progress'),
@@ -236,6 +275,11 @@
     aboutIssues: $('about-issues'),
     checkUpdates: $('check-updates'),
     updateOpenRelease: $('update-open-release'),
+    updateDownload: $('update-download'),
+    updateInstall: $('update-install'),
+    updateProgressWrap: $('update-progress-wrap'),
+    updateProgress: $('update-progress'),
+    updateProgressText: $('update-progress-text'),
     updateResult: $('update-result'),
     copyDiagnostics: $('copy-diagnostics'),
     diagnosticsResult: $('diagnostics-result'),
@@ -281,187 +325,7 @@
     return `${trimmed}${sep()}${leaf}`;
   }
 
-  function describeError(code, context) {
-    switch (code) {
-      case 'INVALID_KEY_FORMAT':
-        return 'Ключ может содержать только латинские буквы, цифры, точку, дефис и подчёркивание — проверьте, что он скопирован целиком.';
-      case 'KEY_REJECTED':
-        if (context === 'catalog') {
-          return 'TokenRouter больше не принимает этот ключ. Вернитесь к шагу 1 и проверьте ключ снова.';
-        }
-        return 'TokenRouter отклонил этот ключ. Скопируйте действующий ключ из раздела API Keys в кабинете TokenRouter и попробуйте снова.';
-      case 'RATE_LIMITED':
-        return 'TokenRouter ограничил частоту запросов. Подождите минуту и попробуйте снова.';
-      case 'TIMEOUT':
-        if (context === 'deps') {
-          return 'Установка компонента заняла слишком много времени. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        if (context === 'test') {
-          return 'Модель не ответила за 25 секунд. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        if (context === 'proxy') {
-          return 'Прокси не запустился за отведённое время. Откройте журнал прокси, чтобы увидеть подробности.';
-        }
-        if (context === 'update') {
-          return 'GitHub не ответил вовремя. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        return 'TokenRouter не ответил за 20 секунд. Проверьте подключение к интернету и попробуйте снова.';
-      case 'NETWORK':
-        if (context === 'test') {
-          return 'Не удалось связаться с TokenRouter. Проверьте подключение к интернету (а для режима прокси — что прокси запущен).';
-        }
-        if (context === 'update') {
-          return 'Не удалось связаться с GitHub. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        return 'Не удалось связаться с api.tokenrouter.com. Проверьте подключение к интернету и попробуйте снова.';
-      case 'API_ERROR':
-      case 'BAD_RESPONSE':
-        if (context === 'update') {
-          return 'GitHub вернул неожиданный ответ. Попробуйте ещё раз через несколько минут.';
-        }
-        return 'TokenRouter временно недоступен. Попробуйте ещё раз через несколько минут.';
-      case 'NOT_ALLOWED':
-        if (context === 'install') {
-          return 'Эта папка недоступна для записи из приложения. Выберите папку заново кнопкой «Изменить папку».';
-        }
-        if (context === 'profile' || context === 'launch') {
-          return 'Действие с этим расположением запрещено. Откройте папку профиля и запустите ярлык вручную.';
-        }
-        return 'Действие отклонено. Откройте папку профиля и запустите ярлык вручную.';
-      case 'INVALID_KEY':
-        return 'Ключ не прошёл проверку перед установкой. Вернитесь к шагу 1 и проверьте его снова.';
-      case 'INVALID_MODEL':
-        if (context === 'rebuild' || context === 'test') {
-          return 'Эта модель не найдена в каталоге TokenRouter. Выберите другую модель.';
-        }
-        return 'Модель не прошла проверку. Вернитесь к шагу 2 и выберите модель заново.';
-      case 'INVALID_MODE':
-        return 'Режим подключения не распознан. Выберите режим заново.';
-      case 'INVALID_DESTINATION':
-        return 'Папка установки недопустима. Выберите другую папку и попробуйте снова.';
-      case 'INSTALL_FAILED':
-        if (context === 'deps' || context === 'components') {
-          return 'Не удалось установить компоненты. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        return 'Не удалось записать файлы профиля. Проверьте права на папку и попробуйте снова.';
-      case 'NOT_DETECTED':
-        return 'Установщик завершился, но компонент так и не появился. Проверьте подключение к интернету и попробуйте снова.';
-      case 'UV_NOT_AVAILABLE':
-        return 'Не удалось подготовить uv для установки LiteLLM. Проверьте подключение к интернету и попробуйте снова.';
-      case 'SPAWN_FAILED':
-        return 'Не удалось запустить установщик компонента. Попробуйте ещё раз.';
-      case 'NOT_FOUND':
-        if (context === 'profile' || context === 'rebuild' || context === 'keyUpdate' || context === 'test') {
-          return 'Файлы профиля не найдены — возможно, папка была удалена. Удалите профиль из списка или выберите «Пересобрать с другой моделью».';
-        }
-        if (context === 'delete') {
-          return 'Файлы профиля уже удалены — удаляю оставшиеся записи.';
-        }
-        return 'Лаунчер не найден в папке профиля. Откройте папку и запустите launch-файл вручную.';
-      case 'LAUNCH_FAILED':
-        return 'Не удалось запустить Claude Code. Откройте папку профиля и запустите ярлык вручную.';
-      case 'UNSUPPORTED':
-        return 'Это действие доступно только в Windows. Откройте папку профиля и запустите лаунчер вручную.';
-      case 'OPEN_FAILED':
-        return 'Не удалось открыть папку профиля. Откройте её вручную по пути из профиля.';
-      case 'CONFIRMATION_REQUIRED':
-        return 'Подтвердите удаление в диалоговом окне и попробуйте снова.';
-      case 'PLAN_CHANGED':
-        if (context === 'uninstall' || context === 'delete') {
-          return 'Набор удаляемых файлов изменился после открытия окна — список обновлён. Проверьте его и подтвердите удаление ещё раз.';
-        }
-        return 'Условия операции изменились — повторите действие.';
-      case 'UNINSTALL_FAILED':
-        return 'Программа не смогла запустить удаление. Попробуйте ещё раз, а если файлы останутся — удалите их вручную по списку из окна подтверждения.';
-      case 'INVALID_PROFILE':
-        return 'Профиль не найден в списке установленных. Нажмите «Обновить список» и попробуйте снова.';
-      case 'PORT_IN_USE':
-        return 'Порт профиля занят другим процессом. Закройте программу, которая его использует, или пересоберите профиль в режиме «Напрямую».';
-      case 'MASTER_KEY_MISMATCH':
-        return 'Прокси запущен со старым мастер-ключом. Перезапустите прокси, чтобы применить новый ключ профиля.';
-      case 'NO_KEY':
-      case 'KEY_MISSING':
-        return 'В профиле не найден API-ключ. Нажмите «Обновить API-ключ» или пересоберите профиль.';
-      case 'LITELLM_BROKEN':
-      case 'LITELLM_INCOMPLETE':
-      case 'LITELLM_MISSING':
-        return 'LiteLLM не установлен или повреждён. Откройте раздел «Компоненты» и нажмите «Проверить и починить».';
-      case 'NOT_PROXY':
-        return 'Этот профиль работает напрямую, без LiteLLM-прокси.';
-      case 'BUSY':
-        return 'Дождитесь завершения текущей операции и попробуйте снова.';
-      case 'DELETE_FAILED':
-        return 'Не удалось удалить профиль. Закройте Claude Code и окно прокси этого профиля и попробуйте снова.';
-      case 'SHORTCUT_FAILED':
-        return 'Не удалось создать ярлык на рабочем столе. Проверьте права на рабочий стол и попробуйте снова.';
-      case 'ALREADY_EXISTS':
-        return 'Папка профиля с таким именем уже существует. Выберите другую модель или удалите старый профиль.';
-      case 'MODEL_NOT_FOUND':
-        return 'Такой модели нет в каталоге TokenRouter. Выберите другую модель.';
-      case 'STOP_FAILED':
-        return 'Не удалось остановить прокси. Закройте окно консоли прокси вручную и попробуйте снова.';
-      case 'PROXY_START_FAILED':
-        return 'Прокси не запустился. Откройте журнал прокси, чтобы увидеть причину.';
-      case 'REBUILD_FAILED':
-        return 'Не удалось пересобрать профиль. Старые файлы сохранены — попробуйте ещё раз.';
-      case 'UPDATE_FAILED':
-        return 'Не удалось обновить API-ключ. Проверьте права на папку профиля и попробуйте снова.';
-      case 'UNSAFE_PATH':
-        return 'Путь профиля небезопасен — операция отменена.';
-      case 'UNVERIFIED_PROFILE':
-        if (context === 'delete') {
-          return 'Папка профиля не похожа на профиль TokenRouter Studio, поэтому файлы не будут удалены. Пересоберите профиль или удалите папку вручную.';
-        }
-        return 'Папка профиля не похожа на профиль TokenRouter Studio — действие отменено. Пересоберите профиль или удалите его из списка.';
-      case 'CANCELLED':
-        if (context === 'uninstall') return 'Удаление отменено.';
-        if (context === 'rebuild') return 'Пересборка отменена.';
-        if (context === 'delete') return 'Удаление отменено.';
-        return 'Действие отменено.';
-      case 'DIAGNOSE_FAILED':
-        return 'Не удалось проверить компоненты. Попробуйте ещё раз.';
-      case 'DIAGNOSTICS_FAILED':
-        return 'Не удалось собрать диагностику. Попробуйте ещё раз.';
-      case 'REPAIR_FAILED':
-        return 'Не удалось установить компоненты. Проверьте подключение к интернету и попробуйте снова.';
-      case 'UPDATE_CHECK_FAILED':
-        return 'Не удалось проверить обновления. Проверьте подключение к интернету и попробуйте снова.';
-      case 'INVALID_PORT':
-        return 'Некорректный порт профиля. Пересоберите профиль.';
-      default:
-        if (context === 'deps' || context === 'components') {
-          return 'Не удалось установить компоненты. Проверьте подключение к интернету и попробуйте снова.';
-        }
-        if (context === 'uninstall') {
-          return 'Не удалось удалить файлы. Попробуйте ещё раз или удалите их вручную по списку из окна подтверждения.';
-        }
-        if (context === 'install') {
-          return 'Не удалось установить профиль. Попробуйте ещё раз или выберите другую папку.';
-        }
-        if (context === 'proxy') {
-          return 'Не удалось выполнить операцию с прокси. Попробуйте ещё раз.';
-        }
-        if (context === 'test') {
-          return 'Не удалось проверить модель. Попробуйте ещё раз.';
-        }
-        if (context === 'keyUpdate') {
-          return 'Не удалось обновить API-ключ. Попробуйте ещё раз.';
-        }
-        if (context === 'rebuild') {
-          return 'Не удалось пересобрать профиль. Попробуйте ещё раз.';
-        }
-        if (context === 'delete') {
-          return 'Не удалось удалить профиль. Попробуйте ещё раз.';
-        }
-        if (context === 'update') {
-          return 'Не удалось проверить обновления. Попробуйте ещё раз.';
-        }
-        if (context === 'profile') {
-          return 'Не удалось выполнить действие с профилем. Попробуйте ещё раз.';
-        }
-        return 'Не удалось проверить ключ. Попробуйте ещё раз.';
-    }
-  }
+  const describeError = window.StudioErrors.describeError;
 
   function noteError(error, route) {
     const code = error && typeof error.code === 'string' ? error.code : 'UNKNOWN';
@@ -527,191 +391,20 @@
     }
   }
 
-  /* ---------- New Year theme & snow ---------- */
+  /* ---------- New Year theme & snow (renderer/newyear.js) ---------- */
 
-  const snow = {
-    ctx: null,
-    flakes: [],
-    raf: 0,
-    running: false,
-    reduced: false,
-    width: 0,
-    height: 0,
-    dpr: 1,
-    lastTime: 0,
-  };
+  const newYear = window.StudioNewYear.create({ els, storageKey: NEWYEAR_STORAGE_KEY, greeting: window.TokenRouterGreeting });
 
-  function prefersReducedMotion() {
-    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
-
-  function snowCount() {
-    const area = snow.width * snow.height;
-    return Math.max(24, Math.min(90, Math.round(area / 22000)));
-  }
-
-  function resizeSnowCanvas() {
-    const canvas = els.snowLayer;
-    if (!canvas) return;
-    const width = Math.max(1, window.innerWidth || 1);
-    const height = Math.max(1, window.innerHeight || 1);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    snow.width = width;
-    snow.height = height;
-    snow.dpr = dpr;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-    if (snow.ctx) snow.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-
-  function makeFlakes(count) {
-    const flakes = [];
-    for (let i = 0; i < count; i += 1) {
-      flakes.push({
-        x: Math.random() * snow.width,
-        y: Math.random() * snow.height,
-        r: 1 + Math.random() * 2.4,
-        speed: 14 + Math.random() * 34,
-        drift: 8 + Math.random() * 22,
-        phase: Math.random() * Math.PI * 2,
-        alpha: 0.3 + Math.random() * 0.45,
-      });
-    }
-    snow.flakes = flakes;
-  }
-
-  function drawSnow() {
-    const ctx = snow.ctx;
-    if (!ctx) return;
-    ctx.clearRect(0, 0, snow.width, snow.height);
-    for (const flake of snow.flakes) {
-      ctx.beginPath();
-      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(255, 246, 221, ${flake.alpha})`;
-      ctx.fill();
-    }
-  }
-
-  function snowTick(time) {
-    if (!snow.running) return;
-    const elapsed = snow.lastTime ? (time - snow.lastTime) / 1000 : 0.016;
-    const dt = Math.min(0.05, Math.max(0, elapsed));
-    snow.lastTime = time;
-    for (const flake of snow.flakes) {
-      flake.y += flake.speed * dt;
-      flake.phase += dt * 0.8;
-      flake.x += Math.sin(flake.phase) * flake.drift * dt;
-      if (flake.y - flake.r > snow.height) {
-        flake.y = -flake.r * 2;
-        flake.x = Math.random() * snow.width;
-      }
-      if (flake.x < -flake.r * 2) flake.x = snow.width + flake.r;
-      else if (flake.x > snow.width + flake.r * 2) flake.x = -flake.r;
-    }
-    drawSnow();
-    snow.raf = window.requestAnimationFrame(snowTick);
-  }
-
-  function stopSnow() {
-    snow.running = false;
-    if (snow.raf) {
-      window.cancelAnimationFrame(snow.raf);
-      snow.raf = 0;
-    }
-    if (snow.ctx) snow.ctx.clearRect(0, 0, snow.width, snow.height);
-  }
-
-  function startSnow() {
-    const canvas = els.snowLayer;
-    if (!canvas) return;
-    if (!snow.ctx) snow.ctx = canvas.getContext('2d');
-    stopSnow();
-    resizeSnowCanvas();
-    makeFlakes(snowCount());
-    snow.reduced = prefersReducedMotion();
-    if (snow.reduced) {
-      // Reduced motion: draw one static frame instead of animating.
-      drawSnow();
-      return;
-    }
-    snow.running = true;
-    snow.lastTime = 0;
-    snow.raf = window.requestAnimationFrame(snowTick);
-  }
-
-  function applyNewYear(enabled, { persist = true } = {}) {
-    const on = Boolean(enabled);
-    document.documentElement.dataset.theme = on ? 'newyear' : '';
-    if (els.newyearToggle) {
-      els.newyearToggle.setAttribute('aria-checked', on ? 'true' : 'false');
-    }
-    if (on) startSnow();
-    else stopSnow();
-    if (persist) {
-      try {
-        window.localStorage.setItem(NEWYEAR_STORAGE_KEY, on ? '1' : '0');
-      } catch {
-        /* storage can be unavailable — the theme still works for this session */
-      }
-    }
-  }
-
-  function readNewYearPreference() {
-    try {
-      return window.localStorage.getItem(NEWYEAR_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
+  function applyNewYear(enabled, options) {
+    newYear.apply(enabled, options);
   }
 
   function updateNewYearGreeting() {
-    if (!els.newyearBadge) return;
-    const api = window.TokenRouterGreeting;
-    const text = api && typeof api.newYearGreeting === 'function' ? api.newYearGreeting(new Date()) : '';
-    els.newyearBadge.textContent = text;
-    els.newyearBadge.hidden = !text;
-  }
-
-  let greetingTimer = 0;
-
-  function scheduleGreetingRefresh() {
-    const now = new Date();
-    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2);
-    const delay = Math.max(1000, Math.min(nextMidnight.getTime() - now.getTime(), 2147483647));
-    window.clearTimeout(greetingTimer);
-    greetingTimer = window.setTimeout(() => {
-      updateNewYearGreeting();
-      scheduleGreetingRefresh();
-    }, delay);
+    newYear.updateGreeting();
   }
 
   function initNewYear() {
-    applyNewYear(readNewYearPreference(), { persist: false });
-    updateNewYearGreeting();
-    scheduleGreetingRefresh();
-
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) updateNewYearGreeting();
-    });
-
-    window.addEventListener('resize', () => {
-      if (document.documentElement.dataset.theme !== 'newyear') return;
-      const keepRunning = snow.running;
-      resizeSnowCanvas();
-      makeFlakes(snowCount());
-      if (snow.reduced || !keepRunning) drawSnow();
-    });
-
-    if (window.matchMedia) {
-      const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-      const onChange = () => {
-        if (document.documentElement.dataset.theme === 'newyear') startSnow();
-      };
-      if (typeof query.addEventListener === 'function') query.addEventListener('change', onChange);
-      else if (typeof query.addListener === 'function') query.addListener(onChange);
-    }
+    newYear.init();
   }
 
   function syncBypassFinePrint() {
@@ -2056,21 +1749,8 @@
     return state.profiles.find((item) => item && item.dir === dir) || null;
   }
 
-  function cacheRate(rate) {
-    const value = Number(rate);
-    if (!Number.isFinite(value) || value < 0) return 0;
-    return Math.round(Math.min(1, value) * 100);
-  }
-
-  function cacheCallsText(cache) {
-    const calls = cache && Number.isFinite(cache.calls) ? cache.calls : 0;
-    const hit = cache && Number.isFinite(cache.hit) ? cache.hit : 0;
-    return `вызовов ${calls} · попаданий ${hit} · hit rate ${cacheRate(cache.hitRate)}%`;
-  }
-
   function cacheSummaryText(cache) {
-    if (!cache || !cache.available) return '';
-    return `Кэш DeepSeek: ${cacheCallsText(cache)}.`;
+    return cacheView.summaryText(cache);
   }
 
   function updateCacheSummary(cache) {
@@ -2266,6 +1946,8 @@
     'proxy-start': 'Запускаю…',
     'proxy-stop': 'Останавливаю…',
     'proxy-restart': 'Перезапускаю…',
+    update: 'Обновляю файлы…',
+    health: 'Проверяю профиль…',
   };
 
   function makeActionButton(className, action, label) {
@@ -2302,6 +1984,11 @@
     }
     if (!profile.dirExists) badges.appendChild(el('span', 'badge badge-danger', 'Папка не найдена'));
     else if (!profile.hasSettings) badges.appendChild(el('span', 'badge badge-warn', 'Нет settings-файла'));
+    const maintenanceBadge = maintenanceBadgeFor(profile.maintenance);
+    if (maintenanceBadge) {
+      const badge = el('span', 'badge profile-maintenance ' + maintenanceBadge.className, maintenanceBadge.label);
+      badges.appendChild(badge);
+    }
     head.appendChild(badges);
     card.appendChild(head);
 
@@ -2326,6 +2013,12 @@
     shortcutRow.appendChild(shortcutDd);
     meta.appendChild(shortcutRow);
     card.appendChild(meta);
+
+    const cacheText = cacheView.profileText(profile);
+    if (cacheText) {
+      const cacheLine = el('p', 'profile-cache', cacheText);
+      card.appendChild(cacheLine);
+    }
 
     if (profile.mode === 'proxy' && profile.port) {
       const proxy = el('div', 'profile-proxy');
@@ -2377,6 +2070,16 @@
     actions.appendChild(makeActionButton('btn btn-ghost btn-sm', 'shortcut', 'Пересоздать ярлык'));
     actions.appendChild(makeActionButton('btn btn-ghost btn-sm', 'key', 'Обновить API-ключ'));
     actions.appendChild(makeActionButton('btn btn-ghost btn-sm', 'test', 'Проверить модель'));
+    const maintenance = profile.maintenance || {};
+    if (maintenance.canUpdate) {
+      const updateButton = makeActionButton(
+        'btn btn-ghost btn-sm profile-update-action',
+        'update',
+        maintenance.requiresModifiedConsent ? 'Восстановить файлы профиля' : 'Обновить файлы профиля',
+      );
+      actions.appendChild(updateButton);
+    }
+    actions.appendChild(makeActionButton('btn btn-ghost btn-sm', 'health', 'Проверить профиль'));
     actions.appendChild(makeActionButton('btn btn-ghost btn-sm', 'rebuild', 'Пересобрать с другой моделью'));
     actions.appendChild(makeActionButton('btn btn-ghost btn-sm profile-delete', 'delete', 'Удалить профиль'));
     card.appendChild(actions);
@@ -2544,6 +2247,8 @@
       else if (action === 'key') disabled = disabled || !hasDir;
       else if (action === 'test') disabled = disabled || !hasSettings;
       else if (action === 'rebuild') disabled = disabled || !hasSettings;
+      else if (action === 'update') disabled = disabled || !hasDir || !(profile.maintenance && profile.maintenance.canUpdate);
+      else if (action === 'health') disabled = disabled || !hasDir || !hasSettings;
       else if (action === 'proxy-start') disabled = disabled || proxyActive;
       else if (action === 'proxy-stop') disabled = disabled || !proxyActive;
       else if (action === 'proxy-restart') disabled = disabled || proxyState === 'foreign';
@@ -2749,6 +2454,8 @@
     else if (action === 'test') handleTestActionResult(dir, 'test');
     else if (action === 'test-confirm') handleTestActionResult(dir, 'confirm');
     else if (action === 'test-cancel') handleTestActionResult(dir, 'cancel');
+    else if (action === 'update') openProfileUpdateDialog(dir, target);
+    else if (action === 'health') openHealthDialog(dir, target);
     else if (action === 'rebuild') openRebuildDialog(dir, target);
     else if (action === 'delete') openDeleteDialog(dir, target);
     else if (action === 'proxy-start') profileProxyAction(dir, 'proxy-start');
@@ -3395,6 +3102,319 @@
 
   /* ---------- Components dialog (B5) ---------- */
 
+  /* ---------- Profiles: versioned generated-file updates ---------- */
+
+  const UPDATE_STATE_LABELS = {
+    current: 'актуален',
+    outdated: 'устарел',
+    modified: 'изменён вручную',
+    missing: 'отсутствует',
+    unsafe: 'небезопасный тип файла',
+  };
+
+  function syncProfileUpdateControls() {
+    const info = state.profileUpdate;
+    const requiresConsent = Boolean(info.report && info.report.requiresModifiedConsent);
+    const consentGiven = !requiresConsent || Boolean(els.profileUpdateAllow && els.profileUpdateAllow.checked);
+    if (els.profileUpdateAllow) els.profileUpdateAllow.disabled = info.busy;
+    if (els.profileUpdateCancel) els.profileUpdateCancel.disabled = info.busy;
+    if (els.profileUpdateSubmit) {
+      els.profileUpdateSubmit.disabled = info.busy || !consentGiven;
+      els.profileUpdateSubmit.classList.toggle('is-loading', info.busy);
+      if (info.busy) els.profileUpdateSubmit.setAttribute('aria-busy', 'true');
+      else els.profileUpdateSubmit.removeAttribute('aria-busy');
+    }
+  }
+
+  function hideProfileUpdateError() {
+    if (!els.profileUpdateError) return;
+    els.profileUpdateError.hidden = true;
+    els.profileUpdateErrorText.textContent = '';
+  }
+
+  function showProfileUpdateError(message) {
+    if (!els.profileUpdateError) return;
+    els.profileUpdateErrorText.textContent = message;
+    els.profileUpdateError.hidden = false;
+  }
+
+  async function openProfileUpdateDialog(dir, trigger) {
+    if (!els.profileUpdateDialog || state.profileUpdate.busy) return;
+    const profile = profileByDir(dir);
+    if (!profile) return;
+    let result;
+    try {
+      result = await studio.profileUpdatePreview(dir);
+    } catch {
+      result = null;
+    }
+    if (!result || !result.ok || !result.report) {
+      const code = result && result.error ? result.error.code : 'UPDATE_PREVIEW_FAILED';
+      setProfileResult(dir, 'error', describeError(code, 'profile'));
+      return;
+    }
+    const report = result.report;
+    if (!report.canUpdate || !result.planToken) {
+      const messages = {
+        current: 'Файлы профиля уже соответствуют установленной версии.',
+        legacy: 'Профиль создан старой версией без манифеста. Пересоберите его, чтобы включить версионируемое обслуживание.',
+        invalid: 'Манифест профиля повреждён. Пересоберите профиль.',
+        unsafe: 'Один из генерируемых файлов имеет небезопасный тип. Обновление остановлено.',
+      };
+      setProfileResult(dir, report.status === 'current' ? 'ok' : 'warn', messages[report.status] || 'Автоматическое обновление файлов сейчас недоступно.');
+      return;
+    }
+    state.profileUpdate.dir = dir;
+    state.profileUpdate.report = report;
+    state.profileUpdate.planToken = result.planToken;
+    state.profileUpdate.busy = false;
+    state.profileUpdate.trigger = trigger || document.activeElement;
+    els.profileUpdateLead.textContent = 'Профиль «' + (profile.displayName || profile.slug || dir) + '»: установлен шаблон ' + report.templateVersion + ', доступен шаблон ' + report.currentTemplate + '.';
+    const counts = report.counts || {};
+    els.profileUpdateSummary.textContent =
+      'Будет обновлено: устаревших ' + (counts.outdated || 0) + ', отсутствующих ' + (counts.missing || 0) + ', изменённых вручную ' + (counts.modified || 0) + '. Актуальные файлы не перезаписываются.';
+    els.profileUpdateList.replaceChildren();
+    for (const file of report.files || []) {
+      if (file.state === 'current') continue;
+      const item = el('li', 'profile-update-item');
+      item.appendChild(el('code', '', file.name));
+      const badge = el('span', 'badge ' + (file.state === 'outdated' || file.state === 'missing' ? 'badge-warn' : file.state === 'modified' ? 'badge-proxy' : 'badge-danger'), UPDATE_STATE_LABELS[file.state] || file.state);
+      item.appendChild(badge);
+      els.profileUpdateList.appendChild(item);
+    }
+    const requiresConsent = report.requiresModifiedConsent === true;
+    els.profileUpdateModified.hidden = !requiresConsent;
+    els.profileUpdateAllow.checked = false;
+    hideProfileUpdateError();
+    syncProfileUpdateControls();
+    if (typeof els.profileUpdateDialog.showModal === 'function') els.profileUpdateDialog.showModal();
+    else els.profileUpdateDialog.setAttribute('open', '');
+    if (requiresConsent) els.profileUpdateAllow.focus();
+    else if (!els.profileUpdateSubmit.disabled) els.profileUpdateSubmit.focus();
+  }
+
+  function closeProfileUpdateDialog() {
+    if (!els.profileUpdateDialog || state.profileUpdate.busy) return;
+    if (typeof els.profileUpdateDialog.close === 'function') {
+      if (els.profileUpdateDialog.open) els.profileUpdateDialog.close('cancel');
+      return;
+    }
+    els.profileUpdateDialog.removeAttribute('open');
+    const trigger = state.profileUpdate.trigger;
+    state.profileUpdate.trigger = null;
+    state.profileUpdate.dir = '';
+    state.profileUpdate.report = null;
+    state.profileUpdate.planToken = '';
+    if (trigger && document.contains(trigger)) trigger.focus();
+  }
+
+  async function handleProfileUpdateSubmit() {
+    const info = state.profileUpdate;
+    if (info.busy || !info.report || !info.dir) return;
+    const report = info.report;
+    const allowModified = els.profileUpdateAllow.checked === true;
+    if (report.requiresModifiedConsent && !allowModified) {
+      showProfileUpdateError('Подтвердите замену изменённых вручную файлов или отмените обновление.');
+      return;
+    }
+    info.busy = true;
+    hideProfileUpdateError();
+    syncProfileUpdateControls();
+    const dir = info.dir;
+    const profile = profileByDir(dir);
+    let result;
+    try {
+      result = await studio.profileUpdateFiles({
+        dir,
+        planToken: info.planToken,
+        confirm: true,
+        allowModified,
+      });
+    } catch {
+      result = { ok: false, error: { code: 'UPDATE_FAILED' } };
+    }
+    info.busy = false;
+    if (!result || !result.ok) {
+      const code = result && result.error ? result.error.code : 'UPDATE_FAILED';
+      showProfileUpdateError(describeError(code, 'profile'));
+      syncProfileUpdateControls();
+      return;
+    }
+    closeProfileUpdateDialog();
+    let message = 'Файлы профиля уже актуальны.';
+    if (Array.isArray(result.changed) && result.changed.length > 0) {
+      message = 'Файлы профиля обновлены: ' + result.changed.length + ' ' + (result.changed.length === 1 ? 'файл' : 'файлов') + '.';
+      if (result.backupDir) message += ' Копии изменённых вручную файлов сохранены в папке резервных копий профиля.';
+      if (result.proxyStopped) message += ' Прокси был остановлен для обновления — запустите его снова.';
+    }
+    try {
+      await loadProfiles({ silent: true });
+    } catch {
+      /* список обновится при следующем открытии */
+    }
+    setProfileResult(dir, 'ok', message + ' ' + ((profile && profile.displayName) || ''));
+  }
+
+  /* ---------- Profiles: unified health report ---------- */
+
+  const HEALTH_TONES = {
+    ok: { badge: 'badge-ok', label: 'Норма' },
+    warn: { badge: 'badge-warn', label: 'Внимание' },
+    error: { badge: 'badge-danger', label: 'Ошибка' },
+    info: { badge: '', label: 'Справка' },
+  };
+
+  function syncHealthControls() {
+    const info = state.profileHealth;
+    const busy = info.busy || info.exporting;
+    if (els.healthRecheck) {
+      els.healthRecheck.disabled = busy;
+      els.healthRecheck.classList.toggle('is-loading', info.busy);
+      if (info.busy) els.healthRecheck.setAttribute('aria-busy', 'true');
+      else els.healthRecheck.removeAttribute('aria-busy');
+    }
+    if (els.healthExport) {
+      els.healthExport.disabled = busy || !info.report;
+      els.healthExport.classList.toggle('is-loading', info.exporting);
+      if (info.exporting) els.healthExport.setAttribute('aria-busy', 'true');
+      else els.healthExport.removeAttribute('aria-busy');
+    }
+    if (els.healthClose) els.healthClose.disabled = busy;
+  }
+
+  function hideHealthError() {
+    if (!els.healthError) return;
+    els.healthError.hidden = true;
+    els.healthErrorText.textContent = '';
+  }
+
+  function showHealthError(message) {
+    if (!els.healthError) return;
+    els.healthErrorText.textContent = message;
+    els.healthError.hidden = false;
+  }
+
+  function renderHealthReport(report) {
+    const info = report && report.profile ? report.profile : {};
+    const modeLabel = info.mode === 'proxy' ? 'LiteLLM-прокси' : info.mode === 'direct' ? 'Напрямую' : 'режим не распознан';
+    const parts = [];
+    if (info.modelId) parts.push(info.modelId);
+    parts.push(modeLabel);
+    if (info.port) parts.push('порт ' + info.port);
+    if (info.templateVersion) parts.push('шаблон ' + info.templateVersion);
+    const updated = cacheView.formatUpdated(Date.parse(report.generatedAt));
+    if (updated) parts.push('проверено ' + updated);
+    els.healthMeta.textContent = parts.join(' · ');
+    els.healthMeta.hidden = false;
+    els.healthList.replaceChildren();
+    for (const check of Array.isArray(report.checks) ? report.checks : []) {
+      const tone = HEALTH_TONES[check.state] || HEALTH_TONES.info;
+      const item = el('li', 'health-item tone-' + (check.state || 'info'));
+      const head = el('div', 'health-item-head');
+      head.appendChild(el('span', '', check.title || check.id || 'Проверка'));
+      head.appendChild(el('span', 'badge ' + tone.badge, tone.label));
+      item.appendChild(head);
+      item.appendChild(el('div', 'health-item-detail', check.detail || ''));
+      els.healthList.appendChild(item);
+    }
+    if (els.healthResult) els.healthResult.hidden = true;
+  }
+
+  async function runProfileHealth(dir) {
+    if (state.profileHealth.busy || !state.profileHealth.open) return;
+    state.profileHealth.busy = true;
+    hideHealthError();
+    if (els.healthResult) els.healthResult.hidden = true;
+    syncHealthControls();
+    let result;
+    try {
+      result = await studio.profileHealth(dir);
+    } catch {
+      result = null;
+    }
+    state.profileHealth.busy = false;
+    if (!state.profileHealth.open || state.profileHealth.dir !== dir) return;
+    if (!result || !result.ok || !result.report) {
+      state.profileHealth.report = null;
+      els.healthList.replaceChildren(el('li', 'health-item tone-error', 'Проверка не завершилась. Попробуйте ещё раз.'));
+      els.healthMeta.hidden = true;
+      showHealthError(describeError(result && result.error ? result.error.code : 'HEALTH_FAILED', 'profile'));
+      syncHealthControls();
+      return;
+    }
+    state.profileHealth.report = result.report;
+    renderHealthReport(result.report);
+    syncHealthControls();
+  }
+
+  async function openHealthDialog(dir, trigger) {
+    if (!els.healthDialog || state.profileHealth.busy || state.profileHealth.open) return;
+    const profile = profileByDir(dir);
+    if (!profile) return;
+    state.profileHealth.open = true;
+    state.profileHealth.dir = dir;
+    state.profileHealth.name = profile.displayName || profile.slug || dir;
+    state.profileHealth.report = null;
+    state.profileHealth.exporting = false;
+    state.profileHealth.busy = false;
+    state.profileHealth.trigger = trigger || document.activeElement;
+    els.healthTitle.textContent = 'Проверка профиля';
+    els.healthLead.textContent = 'Профиль «' + state.profileHealth.name + '»: файлы и версия шаблона, компоненты и локальный прокси. Проверка ничего не изменяет.';
+    els.healthMeta.hidden = true;
+    els.healthResult.hidden = true;
+    hideHealthError();
+    els.healthList.replaceChildren(el('li', 'health-item tone-info', 'Проверяю…'));
+    syncHealthControls();
+    if (typeof els.healthDialog.showModal === 'function') els.healthDialog.showModal();
+    else els.healthDialog.setAttribute('open', '');
+    await runProfileHealth(dir);
+  }
+
+  function closeHealthDialog() {
+    if (!els.healthDialog || state.profileHealth.busy || state.profileHealth.exporting) return;
+    if (typeof els.healthDialog.close === 'function') {
+      if (els.healthDialog.open) els.healthDialog.close('close');
+      return;
+    }
+    els.healthDialog.removeAttribute('open');
+    const trigger = state.profileHealth.trigger;
+    state.profileHealth.open = false;
+    state.profileHealth.trigger = null;
+    state.profileHealth.report = null;
+    state.profileHealth.dir = '';
+    if (trigger && document.contains(trigger)) trigger.focus();
+  }
+
+  async function handleExportHealth() {
+    const info = state.profileHealth;
+    if (!info.open || !info.dir || info.busy || info.exporting) return;
+    info.exporting = true;
+    hideHealthError();
+    if (els.healthResult) els.healthResult.hidden = true;
+    syncHealthControls();
+    let result;
+    try {
+      result = await studio.exportProfileHealth(info.dir);
+    } catch {
+      result = null;
+    }
+    info.exporting = false;
+    if (!info.open) return;
+    if (!result || !result.ok) {
+      showHealthError(describeError(result && result.error ? result.error.code : 'EXPORT_FAILED', 'profile'));
+    } else if (result.canceled) {
+      els.healthResult.className = 'state-text tone-info';
+      els.healthResult.textContent = 'Сохранение отчёта отменено.';
+      els.healthResult.hidden = false;
+    } else {
+      els.healthResult.className = 'state-text tone-ok';
+      els.healthResult.textContent = 'Отчёт сохранён: ' + result.path;
+      els.healthResult.hidden = false;
+      announce('Отчёт о здоровье профиля сохранён.');
+    }
+    syncHealthControls();
+  }
+
   function componentItem(title, ok, detailLines) {
     const item = el('li', 'confirm-item component-item');
     const line = el('div', 'component-line');
@@ -3713,14 +3733,66 @@
     els.updateResult.hidden = false;
   }
 
+  function formatMegabytes(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    return (value / 1048576).toFixed(1).replace('.', ',') + ' МБ';
+  }
+
+  function syncUpdateControls() {
+    const busy = state.updateChecking || state.updateDownloading || state.updateInstalling;
+    const offer = state.updateCheck;
+    const hasAsset = Boolean(offer && offer.hasUpdate && offer.asset);
+    if (els.updateDownload) {
+      els.updateDownload.hidden = !(hasAsset && !state.updateDownloaded);
+      els.updateDownload.disabled = busy || state.updateDownloading;
+      els.updateDownload.classList.toggle('is-loading', state.updateDownloading);
+      if (state.updateDownloading) els.updateDownload.setAttribute('aria-busy', 'true');
+      else els.updateDownload.removeAttribute('aria-busy');
+    }
+    if (els.updateInstall) {
+      els.updateInstall.hidden = !state.updateDownloaded;
+      els.updateInstall.disabled = busy || !(state.updateDownloaded && state.updateDownloaded.canInstall);
+      els.updateInstall.classList.toggle('is-loading', state.updateInstalling);
+      if (state.updateInstalling) els.updateInstall.setAttribute('aria-busy', 'true');
+      else els.updateInstall.removeAttribute('aria-busy');
+    }
+    if (els.updateProgressWrap) els.updateProgressWrap.hidden = !state.updateDownloading;
+    if (els.updateProgress) {
+      const percent = Math.max(0, Math.min(100, Number(state.updateProgress) || 0));
+      els.updateProgress.value = percent;
+      els.updateProgress.textContent = percent + '%';
+    }
+    if (els.checkUpdates && !state.updateChecking) els.checkUpdates.disabled = state.updateDownloading || state.updateInstalling;
+    if (els.updateOpenRelease && busy) els.updateOpenRelease.disabled = true;
+    else if (els.updateOpenRelease) els.updateOpenRelease.disabled = false;
+  }
+
+  function handleUpdateProgress(progress) {
+    if (!state.updateDownloading || !progress || !Number.isFinite(progress.received)) return;
+    const total = Number.isFinite(progress.total) && progress.total > 0 ? progress.total : 0;
+    state.updateProgress = Number.isFinite(progress.percent) ? progress.percent : 0;
+    if (els.updateProgressText) {
+      els.updateProgressText.textContent = total
+        ? 'Скачано ' + formatMegabytes(progress.received) + ' из ' + formatMegabytes(total) + ' · ' + state.updateProgress + '%'
+        : 'Скачано ' + formatMegabytes(progress.received);
+    }
+    syncUpdateControls();
+  }
+
   async function handleCheckUpdates() {
-    if (state.updateChecking) return;
+    if (state.updateChecking || state.updateDownloading || state.updateInstalling) return;
     state.updateChecking = true;
+    state.updateCheck = null;
+    state.updateDownloaded = null;
+    state.updateProgress = 0;
     els.updateOpenRelease.hidden = true;
     delete els.updateOpenRelease.dataset.url;
     els.updateResult.hidden = true;
     els.updateResult.textContent = '';
     els.updateResult.className = 'state-text';
+    hideUpdateProgress();
+    syncUpdateControls();
     try {
       await withLoading(els.checkUpdates, 'Проверяю обновления…', async () => {
         let result;
@@ -3737,21 +3809,95 @@
         }
         state.updateCheck = result;
         if (result.hasUpdate) {
-          showUpdateResult(
-            'ok',
-            `Доступна новая версия ${result.latest} — у вас ${result.current}.`,
-          );
+          let message = 'Доступна новая версия ' + result.latest + ' — у вас ' + result.current + '.';
+          if (result.asset) {
+            const size = formatMegabytes(result.asset.size);
+            message += ' Файл для Windows' + (size ? ' · ' + size : '') + ': перед установкой будет проверен SHA-256.';
+          } else {
+            message += ' Готовый установочный файл для этой версии не опубликован — откройте релиз на GitHub.';
+          }
+          showUpdateResult('ok', message);
           els.updateOpenRelease.dataset.url =
             typeof result.url === 'string' && result.url ? result.url : RELEASES_FALLBACK;
           els.updateOpenRelease.hidden = false;
         } else {
-          showUpdateResult('ok', `У вас последняя версия — ${result.current}.`);
+          showUpdateResult('ok', 'У вас последняя версия — ' + result.current + '.');
         }
         announce(els.updateResult.textContent);
       });
     } finally {
       state.updateChecking = false;
+      syncUpdateControls();
     }
+  }
+
+  function hideUpdateProgress() {
+    if (els.updateProgressWrap) els.updateProgressWrap.hidden = true;
+    if (els.updateProgressText) els.updateProgressText.textContent = '';
+    if (els.updateProgress) {
+      els.updateProgress.value = 0;
+      els.updateProgress.textContent = '0%';
+    }
+  }
+
+  async function handleDownloadUpdate() {
+    if (state.updateDownloading || state.updateInstalling || state.updateChecking) return;
+    if (!state.updateCheck || !state.updateCheck.asset) return;
+    state.updateDownloading = true;
+    state.updateProgress = 0;
+    if (els.updateProgressText) els.updateProgressText.textContent = 'Подключаюсь к GitHub…';
+    els.updateResult.hidden = true;
+    syncUpdateControls();
+    let result;
+    try {
+      result = await studio.downloadUpdate();
+    } catch {
+      result = null;
+    }
+    state.updateDownloading = false;
+    if (!result || !result.ok) {
+      const code = result && result.error ? result.error.code : 'UPDATE_DOWNLOAD_FAILED';
+      noteError({ code }, 'app:downloadUpdate');
+      hideUpdateProgress();
+      showUpdateResult('error', describeError(code, 'update'));
+      syncUpdateControls();
+      return;
+    }
+    state.updateDownloaded = result;
+    state.updateProgress = 100;
+    hideUpdateProgress();
+    let message = 'Обновление ' + result.version + ' загружено и проверено по SHA-256';
+    if (result.size) message += ' (' + formatMegabytes(result.size) + ')';
+    message += '. ';
+    message += result.canInstall
+      ? 'Нажмите «Установить и перезапустить»: приложение закроется, заменит свой EXE и запустится снова.'
+      : 'Автоматическая установка доступна только в собранной Windows-версии приложения.';
+    showUpdateResult('ok', message);
+    syncUpdateControls();
+    announce('Обновление загружено и проверено.');
+  }
+
+  async function handleInstallUpdate() {
+    if (!state.updateDownloaded || state.updateInstalling || state.updateDownloading) return;
+    state.updateInstalling = true;
+    showUpdateResult('info', 'Запускаю установку обновления…');
+    syncUpdateControls();
+    let result;
+    try {
+      result = await studio.installUpdate();
+    } catch {
+      result = null;
+    }
+    if (!result || !result.ok) {
+      state.updateInstalling = false;
+      const code = result && result.error ? result.error.code : 'UPDATE_INSTALL_FAILED';
+      noteError({ code }, 'app:installUpdate');
+      showUpdateResult('error', describeError(code, 'update'));
+      syncUpdateControls();
+      return;
+    }
+    showUpdateResult('ok', 'Обновление устанавливается. Приложение закроется и запустится снова с версией ' + result.version + '.');
+    syncUpdateControls();
   }
 
   function showDiagnosticsResult(tone, text) {
@@ -4176,6 +4322,83 @@
       els.profileDeleteConfirm.addEventListener('click', handleProfileDeleteConfirm);
     }
 
+    /* ---------- Profile update dialog wiring ---------- */
+
+    if (els.profileUpdateDialog) {
+      els.profileUpdateDialog.addEventListener('cancel', (event) => {
+        if (state.profileUpdate.busy) event.preventDefault();
+      });
+      els.profileUpdateDialog.addEventListener('close', () => {
+        const trigger = state.profileUpdate.trigger;
+        state.profileUpdate.trigger = null;
+        state.profileUpdate.dir = '';
+        state.profileUpdate.report = null;
+        state.profileUpdate.planToken = '';
+        state.profileUpdate.busy = false;
+        els.profileUpdateList.replaceChildren();
+        els.profileUpdateModified.hidden = true;
+        els.profileUpdateAllow.checked = false;
+        hideProfileUpdateError();
+        if (trigger && document.contains(trigger)) trigger.focus();
+        syncRailNav();
+      });
+      els.profileUpdateDialog.addEventListener('click', (event) => {
+        if (event.target === els.profileUpdateDialog && !state.profileUpdate.busy) closeProfileUpdateDialog();
+      });
+    }
+    if (els.profileUpdateCancel) {
+      els.profileUpdateCancel.addEventListener('click', () => {
+        if (!state.profileUpdate.busy) closeProfileUpdateDialog();
+      });
+    }
+    if (els.profileUpdateAllow) {
+      els.profileUpdateAllow.addEventListener('change', () => {
+        hideProfileUpdateError();
+        syncProfileUpdateControls();
+      });
+    }
+    if (els.profileUpdateSubmit) {
+      els.profileUpdateSubmit.addEventListener('click', handleProfileUpdateSubmit);
+    }
+
+    /* ---------- Profile health dialog wiring ---------- */
+
+    if (els.healthDialog) {
+      els.healthDialog.addEventListener('cancel', (event) => {
+        if (state.profileHealth.busy || state.profileHealth.exporting) event.preventDefault();
+      });
+      els.healthDialog.addEventListener('close', () => {
+        const trigger = state.profileHealth.trigger;
+        state.profileHealth.trigger = null;
+        state.profileHealth.open = false;
+        state.profileHealth.dir = '';
+        state.profileHealth.name = '';
+        state.profileHealth.report = null;
+        state.profileHealth.busy = false;
+        state.profileHealth.exporting = false;
+        els.healthList.replaceChildren();
+        els.healthMeta.hidden = true;
+        els.healthMeta.textContent = '';
+        els.healthResult.hidden = true;
+        els.healthResult.textContent = '';
+        hideHealthError();
+        if (trigger && document.contains(trigger)) trigger.focus();
+        syncRailNav();
+      });
+      els.healthDialog.addEventListener('click', (event) => {
+        if (event.target === els.healthDialog && !state.profileHealth.busy && !state.profileHealth.exporting) {
+          closeHealthDialog();
+        }
+      });
+    }
+    if (els.healthClose) els.healthClose.addEventListener('click', closeHealthDialog);
+    if (els.healthRecheck) {
+      els.healthRecheck.addEventListener('click', () => {
+        if (state.profileHealth.dir) runProfileHealth(state.profileHealth.dir);
+      });
+    }
+    if (els.healthExport) els.healthExport.addEventListener('click', handleExportHealth);
+
     /* ---------- Components dialog wiring (B5) ---------- */
 
     if (els.componentsDialog) {
@@ -4221,6 +4444,9 @@
       els.updateOpenRelease.addEventListener('click', () => openAboutLink('release'));
     }
     if (els.checkUpdates) els.checkUpdates.addEventListener('click', handleCheckUpdates);
+    if (els.updateDownload) els.updateDownload.addEventListener('click', handleDownloadUpdate);
+    if (els.updateInstall) els.updateInstall.addEventListener('click', handleInstallUpdate);
+    if (studio.onUpdateProgress) studio.onUpdateProgress(handleUpdateProgress);
     if (els.copyDiagnostics) els.copyDiagnostics.addEventListener('click', handleCopyDiagnostics);
 
     els.stage.addEventListener('keydown', (event) => {

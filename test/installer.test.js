@@ -223,7 +223,7 @@ test('createInstallPlan builds the expected direct profile', () => {
   assert.equal(plan.slug, 'deepseek-deepseek-v4-1-flash-1214-free');
   assert.deepEqual(
     plan.files.map((f) => f.name),
-    ['settings.deepseek-deepseek-v4-1-flash-1214-free.json', 'README.txt', 'launch-deepseek-deepseek-v4-1-flash-1214-free.cmd', 'launch-deepseek-deepseek-v4-1-flash-1214-free.sh'],
+    ['settings.deepseek-deepseek-v4-1-flash-1214-free.json', 'README.txt', 'launch-deepseek-deepseek-v4-1-flash-1214-free.cmd', 'launch-deepseek-deepseek-v4-1-flash-1214-free.sh', '.tr-profile.json'],
   );
   assert.equal(plan.files[0].sensitive, true);
   assert.equal(plan.files[1].sensitive, false);
@@ -249,6 +249,7 @@ test('createInstallPlan builds the expected proxy profile with optional cache op
     `launch-${plan.slug}.cmd`,
     `launch-${plan.slug}.sh`,
     'cache_optimizer.py',
+    '.tr-profile.json',
   ]);
   const settings = plan.files[0].content;
   assert.equal(settings.includes(KEY), false);
