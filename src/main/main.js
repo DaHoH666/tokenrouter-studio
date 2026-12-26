@@ -79,15 +79,9 @@ const {
 
 const SMOKE_TEST = process.env.TR_STUDIO_SMOKE === '1';
 if (SMOKE_TEST) {
-  const smokeData = path.join(os.tmpdir(), 'tr-studio-smoke-' + process.pid);
-  app.setPath('userData', smokeData);
-  process.on('exit', () => {
-    try {
-      fs.rmSync(smokeData, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch {
-      /* best effort cleanup of the isolated smoke profile */
-    }
-  });
+  // Isolated userData for `npm run smoke`; scripts/smoke-electron.js removes
+  // this folder after the Electron process has exited.
+  app.setPath('userData', path.join(os.tmpdir(), 'tr-studio-smoke-' + process.pid));
 }
 
 const APP_NAME = 'TokenRouter Studio';

@@ -7,6 +7,8 @@
  * downloading the Electron binary.
  */
 
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -39,6 +41,19 @@ const child = spawn(String(electronBinary), packaged ? [] : ['.'], {
 let out = '';
 let err = '';
 let finished = false;
+
+// The app runs with an isolated userData folder (SMOKE_TEST in main.js). Chromium
+// keeps cache files there open until the process exits, so the folder is removed
+// here, after Electron is gone.
+function removeSmokeData() {
+  const dir = path.join(os.tmpdir(), 'tr-studio-smoke-' + child.pid);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    console.error('Could not remove temporary smoke data at ' + dir);
+  }
+}
+
 const timer = setTimeout(() => {
   if (finished) return;
   console.error('Electron smoke test timed out');
@@ -66,6 +81,7 @@ child.on('close', (code) => {
   if (finished) return;
   finished = true;
   clearTimeout(timer);
+  removeSmokeData();
   const match = /__TR_STUDIO_SMOKE__(\{[^\r\n]+\})/.exec(out);
   if (!match || code !== 0) {
     console.error('Electron smoke test failed (exit ' + code + ')');
