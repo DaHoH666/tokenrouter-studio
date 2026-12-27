@@ -71,6 +71,7 @@ const {
   applyApiKeyUpdate,
   shortcutFileName,
   shortcutWriteOperation,
+  shortcutIconPath,
   buildShortcutPayload,
   testModelRequest,
   readCacheSummary,
@@ -325,7 +326,7 @@ function createShortcutForProfile({ modelId, slug, dir, launchPath }) {
     dir,
     modelId,
     comSpec: process.env.ComSpec || 'cmd.exe',
-    execPath: process.execPath,
+    execPath: shortcutIconPath(process.env, process.execPath),
   });
   if (!payload) return { ok: false, code: 'SHORTCUT_FAILED' };
   try {

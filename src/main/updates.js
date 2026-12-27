@@ -94,7 +94,7 @@ async function downloadVerifiedUpdate(options = {}) {
     fileName,
     fetchImpl = globalThis.fetch,
     onProgress = null,
-    userAgent = 'TokenRouterStudio/1.3.0',
+    userAgent = 'TokenRouterStudio/1.3.1',
     timeoutMs = 20 * 60 * 1000,
   } = options;
   if (!isTrustedDownloadUrl(url)) throw updateError('UNTRUSTED_UPDATE_URL');

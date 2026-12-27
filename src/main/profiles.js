@@ -399,6 +399,18 @@ function shortcutWriteOperation(exists) {
   return exists ? 'replace' : 'create';
 }
 
+/**
+ * Icon for the desktop shortcut. In a portable build `process.execPath` points
+ * inside the per-run temp folder, which is removed when the app exits, so a
+ * shortcut pointing at it loses the app icon after the first run.
+ * `PORTABLE_EXECUTABLE_FILE` is the stable EXE the user started, so it is
+ * preferred when present.
+ */
+function shortcutIconPath(env, execPath) {
+  const portable = env && typeof env.PORTABLE_EXECUTABLE_FILE === 'string' ? env.PORTABLE_EXECUTABLE_FILE : '';
+  return portable || (typeof execPath === 'string' ? execPath : '');
+}
+
 function buildShortcutPayload({ launchPath, dir, modelId, comSpec, execPath }) {
   if (typeof launchPath !== 'string' || !launchPath || /^[\\/]{2}/.test(launchPath) || /["%\r\n]/.test(launchPath)) return null;
   if (typeof dir !== 'string' || !dir || /^[\\/]{2}/.test(dir) || /["\r\n]/.test(dir)) return null;
@@ -762,6 +774,7 @@ module.exports = {
   applyApiKeyUpdate,
   shortcutFileName,
   shortcutWriteOperation,
+  shortcutIconPath,
   buildShortcutPayload,
   extractMessageText,
   testModelRequest,

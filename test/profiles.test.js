@@ -17,6 +17,7 @@ const {
   applyApiKeyUpdate,
   shortcutFileName,
   shortcutWriteOperation,
+  shortcutIconPath,
   buildShortcutPayload,
   extractMessageText,
   testModelRequest,
@@ -439,6 +440,23 @@ test('shortcutWriteOperation creates a missing .lnk and replaces an existing one
   assert.equal(shortcutWriteOperation(true), 'replace');
   assert.equal(shortcutWriteOperation(undefined), 'create');
   assert.equal(shortcutWriteOperation(null), 'create');
+});
+
+test('shortcutIconPath prefers the stable portable EXE over the temporary extracted one', () => {
+  // In a portable build process.execPath is inside the per-run temp extraction
+  // folder; after the app exits that folder is gone and a shortcut icon pointing
+  // at it falls back to the cmd.exe icon. PORTABLE_EXECUTABLE_FILE is the stable
+  // path of the EXE the user started and must win when it is set.
+  const tempExe = 'C:\\Users\\u\\AppData\\Local\\Temp\\3NvjN8AZcTfdAF3WoDCBgyGjTAs\\TokenRouter Studio.exe';
+  const portableExe = 'C:\\Users\\u\\Downloads\\TokenRouter-Studio-1.3.1-win-x64.exe';
+  assert.equal(shortcutIconPath({ PORTABLE_EXECUTABLE_FILE: portableExe }, tempExe), portableExe);
+  assert.equal(shortcutIconPath({}, tempExe), tempExe);
+  assert.equal(shortcutIconPath({ PORTABLE_EXECUTABLE_FILE: '' }, tempExe), tempExe);
+  assert.equal(shortcutIconPath(undefined, tempExe), tempExe);
+  assert.equal(shortcutIconPath(null, tempExe), tempExe);
+  assert.equal(shortcutIconPath({}, ''), '');
+  assert.equal(shortcutIconPath({}, undefined), '');
+  assert.equal(shortcutIconPath({ PORTABLE_EXECUTABLE_FILE: 42 }, tempExe), tempExe);
 });
 
 test('extractMessageText joins text blocks and rejects payloads without content', () => {
